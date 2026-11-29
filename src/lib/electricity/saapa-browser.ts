@@ -3,6 +3,7 @@ import {
   assertBillIdentifier,
   assertSaapaMobile,
   looksLikeGeoBlock,
+  normalizeOtpCode,
   normalizeSaapaBase,
   readError,
   SAAPA_DEFAULT_BASE,
@@ -112,7 +113,7 @@ export async function verifyOtpCodeDirect(
   timeoutMs?: number,
 ): Promise<{ token: string }> {
   const normalizedMobile = assertSaapaMobile(mobile);
-  const normalizedCode = code.replace(/[^0-9]/g, "");
+  const normalizedCode = normalizeOtpCode(code);
   if (!normalizedCode) throw new ProviderError("کد پیامک‌شده را وارد کنید.");
 
   const data = await callSaapaDirect<{ Token?: string }>("/api/otp/verifyCode", {

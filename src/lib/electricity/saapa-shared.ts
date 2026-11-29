@@ -111,6 +111,11 @@ export function assertSaapaMobile(mobile: string): string {
   return normalized;
 }
 
+/** کد تأیید پیامکی — ارقام فارسی هم پذیرفته می‌شود */
+export function normalizeOtpCode(code: string): string {
+  return toEnglishDigits(code).replace(/[^0-9]/g, "");
+}
+
 function parseJalali(value: string | undefined): Date | null {
   if (!value) return null;
   const normalized = toEnglishDigits(value).trim();
