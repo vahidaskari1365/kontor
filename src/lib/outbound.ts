@@ -1,12 +1,15 @@
 import "server-only";
-import { ProxyAgent, type Dispatcher } from "undici";
+import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from "undici";
 
 /**
  * درخواست‌های خروجی به سرویس برق من.
  *
- * سرویس برق من (ساپا) از خارج ایران در دسترس نیست (اتصال TLS قطع می‌شود).
- * با تنظیم «پروکسی خروجی» می‌توان همان درخواست‌ها را از یک واسط/سرور داخل
- * ایران عبور داد؛ سپس همه مسیرها بدون تغییر آدرس کار می‌کنند.
+ * سرویس برق من (ساپا) از خارج ایران در دسترس نیست (فیلتر جغرافیایی
+ * آروان‌کلاد). با تنظیم «پروکسی خروجی» می‌توان همان درخواست‌ها را از یک
+ * واسط/سرور داخل ایران عبور داد؛ سپس همه مسیرها بدون تغییر آدرس کار می‌کنند.
+ *
+ * نکته فنی: وقتی dispatcher (ProxyAgent) لازم است باید از fetch خودِ
+ * پکیج undici استفاده شود؛ dispatcher با fetch داخلی Node سازگار نیست.
  */
 
 let cachedProxy: { url: string; agent: ProxyAgent } | null = null;
@@ -38,15 +41,23 @@ export async function outboundFetch(
   const timer = setTimeout(() => controller.abort(), Math.max(3000, timeoutMs));
 
   try {
-    const requestInit = {
+    if (agent) {
+      const response = await undiciFetch(url, {
+        method: (rest.method as "GET" | "POST") ?? "GET",
+        headers: rest.headers as Record<string, string> | undefined,
+        body: (rest.body ?? undefined) as string | undefined,
+        signal: controller.signal,
+        dispatcher: agent,
+      });
+      return { response: response as unknown as Response, usedProxy: true };
+    }
+
+    const response = await fetch(url, {
       ...rest,
       cache: "no-store" as RequestCache,
       signal: controller.signal,
-      ...(agent ? { dispatcher: agent } : {}),
-    } as RequestInit;
-
-    const response = await fetch(url, requestInit);
-    return { response, usedProxy: Boolean(agent) };
+    } as RequestInit);
+    return { response, usedProxy: false };
   } finally {
     clearTimeout(timer);
   }

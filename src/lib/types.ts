@@ -1,7 +1,7 @@
 export type IdentifierType = "meter" | "bill";
 export type ProviderMode = "public" | "live" | "demo";
-/** منبع واقعی داده: سرویس مستقیم برق من (SAAPA) یا واسط سفارشی */
-export type DataSource = "saapa" | "custom" | "manual" | "demo";
+/** منبع واقعی داده: سرویس مستقیم برق من (SAAPA)، پیشخوان ساپا یا واسط سفارشی */
+export type DataSource = "saapa" | "pishkhan" | "custom" | "manual" | "demo";
 export type BillStatus = "paid" | "unpaid" | "overdue";
 export type MeterStatus = "pending" | "ok" | "error";
 
@@ -38,6 +38,10 @@ export type MeterSnapshot = {
   lastPaymentAt: string | null;
   history: ConsumptionPoint[];
   source: DataSource;
+  /** داده از مسیر جایگزین (پیشخوان) گرفته شده و کامل نیست */
+  degraded?: boolean;
+  /** توضیح فارسی برای حالت دادهٔ جزئی */
+  notice?: string;
   raw?: Record<string, unknown>;
 };
 

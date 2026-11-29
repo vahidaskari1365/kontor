@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { errorMessage } from "@/lib/http";
 import { getSaapaBaseUrl } from "@/lib/electricity/saapa";
 import { checkProviderNetwork } from "@/lib/network-check";
+import { getPishkhanBaseUrl } from "@/lib/electricity/pishkhan";
+import { relayStatus } from "@/lib/electricity/relay";
 import type { ProviderConfig } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -53,7 +55,58 @@ async function runDiagnose(config?: Partial<ProviderConfig>) {
     provider.message = errorMessage(error);
   }
 
-  return NextResponse.json({ health, provider, generatedAt: new Date().toISOString() });
+  // وضعیت استخر رله‌های عمومی ایرانی
+  let relay: Record<string, unknown> = { enabled: false, poolSize: 0, winner: null };
+  try {
+    const status = await relayStatus();
+    relay = {
+      enabled: status.enabled,
+      poolSize: status.poolSize,
+      winner: status.winner,
+      winnerAgeSec: status.winnerAgeSec,
+      note: status.enabled
+        ? status.poolSize > 0
+          ? `استخر رله آماده است (${status.poolSize} گزینه). استعلام‌ها در صورت فیلتر جغرافیایی به‌طور خودکار از رلهٔ ایرانی عبور می‌کنند.`
+          : "رله فعال است اما فهرست پروکسی‌های ایرانی خالی بود؛ بعداً دوباره تلاش می‌شود."
+        : "رله با SAAPA_RELAY_ENABLED=0 خاموش شده است.",
+    };
+  } catch (error) {
+    relay = { enabled: false, poolSize: 0, error: errorMessage(error) };
+  }
+
+  // دسترسی به پیشخوان ساپا (مسیر جایگزین بدون فیلتر جغرافیایی)
+  let pishkhan: Record<string, unknown>;
+  const pishkhanBase = getPishkhanBaseUrl();
+  const started = Date.now();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const response = await fetch(`${pishkhanBase}/api/version`, {
+      cache: "no-store",
+      signal: controller.signal,
+      headers: { accept: "application/json", "user-agent": "Barghino/1.2 (+diagnose)" },
+    });
+    clearTimeout(timer);
+    const text = await response.text();
+    pishkhan = {
+      reachable: response.ok && text.trimStart().startsWith("{"),
+      baseUrl: pishkhanBase,
+      status: response.status,
+      ms: Date.now() - started,
+      note: response.ok
+        ? "پیشخوان ساپا در دسترس است؛ در صورت فیلتر شدن مسیر اصلی، قرائت کنتور از این مسیر گرفته می‌شود."
+        : "پیشخوان ساپا پاسخ غیرمنتظره داد.",
+    };
+  } catch (error) {
+    pishkhan = {
+      reachable: false,
+      baseUrl: pishkhanBase,
+      ms: Date.now() - started,
+      error: errorMessage(error),
+    };
+  }
+
+  return NextResponse.json({ health, provider, relay, pishkhan, generatedAt: new Date().toISOString() });
 }
 
 /** نسخهٔ GET با پیش‌فرض‌های محیط (برای بررسی سریع از مرورگر) */

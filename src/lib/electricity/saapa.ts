@@ -1,6 +1,7 @@
 import "server-only";
 import { ProviderError } from "@/lib/electricity/errors";
 import { outboundFetch } from "@/lib/outbound";
+import { relayFetch } from "@/lib/electricity/relay";
 import {
   assertBillIdentifier,
   assertSaapaMobile,
@@ -37,43 +38,85 @@ export type { SaapaBill, SaapaPowerBill, SaapaUserData };
 const GEO_BLOCK_MESSAGE =
   "سرویس برق من درخواست‌های این سرور را مسدود کرد (فیلتر جغرافیایی — سرویس فقط از داخل ایران پاسخ می‌دهد).";
 
+type RawReply = { status: number; text: string; via: string };
+
+async function directAttempt(
+  url: string,
+  options: { method: "GET" | "POST"; headers: Record<string, string>; body?: string },
+  proxyUrl: string,
+): Promise<RawReply> {
+  const { response } = await outboundFetch(url, {
+    method: options.method,
+    headers: options.headers,
+    body: options.body,
+    proxyUrl,
+    timeoutMs: 20000,
+  });
+  return { status: response.status, text: await response.text(), via: proxyUrl ? "پروکسی تنظیم‌شده" : "مستقیم" };
+}
+
 async function callSaapa<T>(
   path: string,
   options: { method: "GET" | "POST"; body?: unknown; token?: string; baseUrl?: string; proxyUrl?: string },
 ): Promise<T> {
   const base = getSaapaBaseUrl(options.baseUrl);
+  const configuredProxy = (options.proxyUrl ?? process.env.SAAPA_PROXY_URL ?? "").trim();
+  const url = `${base}${path}`;
   try {
     const headers: Record<string, string> = {
       "content-type": "application/json; charset=utf-8",
       accept: "application/json",
-      "user-agent": "Barghino/1.1 (+nextjs)",
+      "user-agent": "Barghino/1.2 (+nextjs)",
     };
     if (options.token) headers.authorization = `Bearer ${options.token}`;
 
-    const { response } = await outboundFetch(`${base}${path}`, {
-      method: options.method,
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      proxyUrl: options.proxyUrl ?? process.env.SAAPA_PROXY_URL ?? "",
-      timeoutMs: 20000,
-    });
+    let reply: RawReply | null = null;
+    let geoBlocked = false;
 
-    const raw = await response.text();
-    if (looksLikeGeoBlock(response.status, raw)) {
-      throw new ProviderError(`${GEO_BLOCK_MESSAGE} (HTTP ${response.status})`, { geoBlocked: true });
+    // مرحلهٔ ۱ — اتصال مستقیم (یا پروکسی تنظیم‌شدهٔ کاربر)
+    try {
+      reply = await directAttempt(url, { method: options.method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) }, configuredProxy);
+      geoBlocked = looksLikeGeoBlock(reply.status, reply.text);
+    } catch {
+      reply = null;
+    }
+
+    // مرحلهٔ ۲ — رله‌های عمومی ایرانی (وقتی مسیر مستقیم فیلتر شد یا برقرار نشد)
+    if (!reply || geoBlocked) {
+      try {
+        const relayed = await relayFetch(url, {
+          method: options.method,
+          headers,
+          body: options.body === undefined ? undefined : JSON.stringify(options.body),
+          timeoutMs: 8000,
+        });
+        reply = { status: relayed.status, text: relayed.text, via: `رلهٔ ایرانی (${relayed.proxy})` };
+        geoBlocked = false;
+      } catch {
+        // رله هم پاسخ نداد — پیام مرحلهٔ اول حفظ می‌شود
+      }
+    }
+
+    if (!reply) {
+      throw new ProviderError(
+        `استعلام انجام نشد: اتصال به سرویس برق من (${base}) برقرار نشد و رله‌های عمومی ایرانی هم پاسخ ندادند. راه‌حل قطعی: «پروکسی خروجی» یا «آدرس سرویس» واسط داخل ایران را در تنظیمات ثبت کنید. جزئیات فنی: اتصال مستقیم ناموفق`,
+      );
+    }
+    if (geoBlocked) {
+      throw new ProviderError(`${GEO_BLOCK_MESSAGE} (HTTP ${reply.status})`, { geoBlocked: true });
     }
 
     let env: Envelope<T>;
     try {
-      env = JSON.parse(raw) as Envelope<T>;
+      env = JSON.parse(reply.text) as Envelope<T>;
     } catch {
       throw new ProviderError(
-        `پاسخ سرویس برق من قابل خواندن نبود (HTTP ${response.status}). آدرس فعلی: ${base}`,
+        `پاسخ سرویس برق من قابل خواندن نبود (HTTP ${reply.status} از مسیر ${reply.via}). آدرس فعلی: ${base}`,
       );
     }
 
-    if (response.status !== 200 || (env.status !== undefined && env.status !== 200)) {
-      throw new ProviderError(readError(env, response.status));
+    if (reply.status !== 200 || (env.status !== undefined && env.status !== 200)) {
+      throw new ProviderError(readError(env, reply.status));
     }
     return env.data as T;
   } catch (error) {
@@ -82,7 +125,7 @@ async function callSaapa<T>(
       throw new ProviderError("زمان انتظار پاسخ سرویس برق من به پایان رسید. دوباره تلاش کنید.");
     }
     throw new ProviderError(
-      `استعلام انجام نشد: اتصال به سرویس برق من (${base}) برقرار نشد. این معمولاً به این معناست که این سرور خارج از ایران است و سرویس فقط از داخل ایران پاسخ می‌دهد. راه‌حل: ثبت «پروکسی خروجی» یا «آدرس سرویس» واسط داخل ایران در تنظیمات، یا اتکا به استعلام مستقیم از مرورگر. جزئیات فنی: ${
+      `استعلام انجام نشد: اتصال به سرویس برق من (${base}) برقرار نشد و رله‌های عمومی ایرانی هم پاسخ ندادند. راه‌حل قطعی: «پروکسی خروجی» یا «آدرس سرویس» واسط داخل ایران را در تنظیمات ثبت کنید. جزئیات فنی: ${
         error instanceof Error ? error.message : "خطای شبکه"
       }`,
     );

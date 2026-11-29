@@ -2,9 +2,10 @@ import type { ReactNode } from "react";
 import {
   AlertTriangle,
   BadgeCheck,
-  Database,
+  Building2,
   CircleDot,
   Clock3,
+  Database,
   FlaskConical,
   Radio,
   ReceiptText,
@@ -93,6 +94,17 @@ export function SourceChip({ source }: { source?: string | null }) {
       <span className="chip border border-sky-200 bg-sky-50 text-sky-700" title="دریافت از سرویس واسط تنظیم‌شده">
         <Radio className="size-3.5" />
         سرویس واسط
+      </span>
+    );
+  }
+  if (source === "pishkhan") {
+    return (
+      <span
+        className="chip border border-amber-200 bg-amber-50 text-amber-800"
+        title="دریافت از درگاه پیشخوان ساپا (مسیر جایگزین) — بدهی و مهلت در این مسیر در دسترس نیست"
+      >
+        <Building2 className="size-3.5" />
+        پیشخوان ساپا (جایگزین)
       </span>
     );
   }

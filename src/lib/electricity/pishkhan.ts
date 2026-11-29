@@ -1,0 +1,195 @@
+import "server-only";
+import { jalaliToDate, toEnglishDigits } from "@/lib/format";
+import type { MeterSnapshot } from "@/lib/types";
+import { outboundFetch } from "@/lib/outbound";
+
+/* ------------------------------------------------------------------ *
+ * کلاینت «پیشخوان ساپا» (pishkhan-api.saapa.ir)
+ *
+ * درگاه پیشخوان (سرویس فروش برق) برخلاف uiapi2 فیلتر جغرافیایی ندارد و
+ * از هر جای دنیا در دسترس است. اندپوینت /api/sale/GetLastReadData بدون
+ * توکن، مشخصات قرائت کنتور را برای هر شناسه قبض می‌دهد:
+ * نام مشترک، شماره بدنه، تاریخ قرائت، شمارندهٔ هر تعرفه.
+ *
+ * این مسیر «دادهٔ جزئی» است (مبلغ بدهی و مهلت پرداخت را ندارد) و فقط
+ * زمانی به‌کار می‌رود که مسیر اصلی برق من از سرور و رله‌های عمومی هم
+ * پاسخ نداده باشند تا به‌جای خطا، نتیجهٔ واقعی نمایش داده شود.
+ * ------------------------------------------------------------------ */
+
+export const PISHKHAN_DEFAULT_BASE = "https://pishkhan-api.saapa.ir";
+
+export function getPishkhanBaseUrl(override?: string): string {
+  return (override || process.env.PISHKHAN_API_BASE_URL || PISHKHAN_DEFAULT_BASE)
+    .trim()
+    .replace(/\/+$/, "");
+}
+
+export type SaapaLastRead = {
+  bill_identifier?: string;
+  last_read_date?: string;
+  normal?: number;
+  peak?: number;
+  low?: number;
+  counter_type?: number;
+  customer_name?: string;
+  customer_family?: string;
+  serial_number?: string;
+  avg_cost?: number;
+  days?: number;
+  digit_number?: number;
+  adjustment_factor?: number;
+};
+
+type Envelope<T> = {
+  status?: number;
+  message?: string;
+  data?: T;
+  error?: { ErrorCode?: number; ErrorMsg?: string }[] | null;
+};
+
+function readPishkhanError(env: Envelope<unknown>, status: number): string {
+  const first = Array.isArray(env.error) && env.error.length ? env.error[0] : null;
+  return first?.ErrorMsg || env.message || `خطای پیشخوان ساپا (${status})`;
+}
+
+async function callPishkhan<T>(
+  path: string,
+  body: Record<string, unknown>,
+  baseUrl?: string,
+  proxyUrl?: string,
+): Promise<T> {
+  const base = getPishkhanBaseUrl(baseUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const { response } = await outboundFetch(`${base}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        accept: "application/json",
+        "user-agent": "Barghino/1.2 (+pishkhan)",
+      },
+      body: JSON.stringify(body),
+      proxyUrl: proxyUrl ?? "",
+      timeoutMs: 12000,
+      signal: controller.signal,
+    } as RequestInit & { proxyUrl?: string });
+    const raw = await response.text();
+    let env: Envelope<T>;
+    try {
+      env = JSON.parse(raw) as Envelope<T>;
+    } catch {
+      throw new Error(`پاسخ پیشخوان ساپا قابل خواندن نبود (HTTP ${response.status}).`);
+    }
+    if (response.status !== 200 || (env.status !== undefined && env.status !== 200)) {
+      throw new Error(readPishkhanError(env, response.status));
+    }
+    return env.data as T;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("زمان انتظار پاسخ پیشخوان ساپا به پایان رسید.");
+    }
+    throw error instanceof Error ? error : new Error("خطای ناشناخته در پیشخوان ساپا");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** قرائت آخر کنتور برای شناسه قبض — بدون توکن، بدون فیلتر جغرافیایی */
+export async function fetchLastReadData(
+  billIdentifier: string,
+  baseUrl?: string,
+  proxyUrl?: string,
+): Promise<SaapaLastRead> {
+  const id = toEnglishDigits(billIdentifier).replace(/[^0-9]/g, "");
+  if (!id) throw new Error("شناسه قبض نامعتبر است.");
+  const data = await callPishkhan<SaapaLastRead>("/api/sale/GetLastReadData", { bill_identifier: id }, baseUrl, proxyUrl);
+  if (!data) throw new Error("اطلاعات قرائت از پیشخوان ساپا دریافت نشد.");
+  return data;
+}
+
+function parseJalaliSafe(value: string | undefined): Date | null {
+  if (!value) return null;
+  const match = toEnglishDigits(value).trim().match(/^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year >= 1200 && year < 1600) {
+    try {
+      return jalaliToDate(year, month, day);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export const PISHKHAN_NOTICE =
+  "این نتیجه از درگاه پیشخوان ساپا (مسیر جایگزین) گرفته شد؛ نام مشترک، شماره کنتور و قرائت واقعی است اما «مبلغ بدهی» و «مهلت پرداخت» در این مسیر از سرویس برق من قابل دریافت نیست. برای بدهی دقیق، پروکسی خروجی داخل ایران تنظیم کنید یا بعداً دوباره استعلام بگیرید.";
+
+export function mapLastReadToSnapshot(input: {
+  billIdentifier: string;
+  lastRead: SaapaLastRead;
+  identifierType: "meter" | "bill";
+  identifier: string;
+}): MeterSnapshot {
+  const { lastRead } = input;
+  const readings = [
+    lastRead.normal ?? 0,
+    lastRead.peak ?? 0,
+    lastRead.low ?? 0,
+  ].map((value) => Math.max(0, Math.round(value)));
+  const registerSum = readings.reduce((sum, value) => sum + value, 0);
+
+  const fullName = [lastRead.customer_name ?? "", lastRead.customer_family ?? ""]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ");
+
+  const lastReadDate = parseJalaliSafe(lastRead.last_read_date);
+  const iso = (date: Date | null) => (date ?? new Date()).toISOString();
+
+  return {
+    meterNumber: (lastRead.serial_number ?? "").trim() || input.identifier,
+    billId: (lastRead.bill_identifier ?? input.billIdentifier).trim(),
+    customerName: fullName || "—",
+    customerCode: "",
+    address: "—",
+    city: "—",
+    province: "—",
+    companyName: "—",
+    tariffType: "—",
+    phase: "—",
+    debtAmount: 0,
+    paidAmount: 0,
+    consumptionKwh: 0,
+    previousConsumptionKwh: 0,
+    readingCurrent: registerSum,
+    readingPrevious: 0,
+    periodLabel: lastRead.last_read_date
+      ? `قرائت ${toEnglishDigits(lastRead.last_read_date)}`
+      : "دوره جاری",
+    billStatus: "unpaid",
+    issueDate: iso(lastReadDate),
+    dueDate: iso(lastReadDate),
+    lastReadingAt: iso(lastReadDate),
+    lastPaymentAt: null,
+    history: [],
+    source: "pishkhan",
+    degraded: true,
+    notice: PISHKHAN_NOTICE,
+    raw: {
+      provider: "pishkhan",
+      fetchedAt: new Date().toISOString(),
+      bill_identifier: lastRead.bill_identifier ?? input.billIdentifier,
+      serial_number: lastRead.serial_number ?? null,
+      last_read_date: lastRead.last_read_date ?? null,
+      readings: { normal: lastRead.normal ?? null, peak: lastRead.peak ?? null, low: lastRead.low ?? null },
+      counter_type: lastRead.counter_type ?? null,
+      avg_cost: lastRead.avg_cost ?? null,
+      note: "داده جزئی پیشخوان — بدهی/مهلت در این مسیر در دسترس نیست",
+    },
+  };
+}

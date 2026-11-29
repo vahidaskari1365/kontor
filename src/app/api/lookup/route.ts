@@ -44,6 +44,8 @@ async function runLookup(body: LookupBody) {
       providerMode: config.providerMode,
       refreshedBills: result.refreshedBills ?? null,
       user: result.user ?? null,
+      degraded: result.degraded ?? false,
+      notice: result.notice ?? null,
       existingMeterId: null,
       identifier: validation.value,
       identifierType,

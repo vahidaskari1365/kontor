@@ -196,6 +196,17 @@ export function QuickLookup({
         </div>
       ) : null}
 
+      {result?.snapshot.degraded ? (
+        <div className="animate-fade-up mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[0.74rem] leading-5 text-amber-900">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-600" />
+          <p className="m-0">
+            <strong className="font-bold">داده از مسیر جایگزین (پیشخوان ساپا) دریافت شد:</strong> نام مشترک، شماره
+            کنتور و قرائت واقعی است اما «مبلغ بدهی» و «مهلت پرداخت» در این مسیر در دسترس نیست. برای بدهی دقیق،
+            حساب برق من را در تنظیمات متصل کنید یا «پروکسی خروجی» داخل ایران تنظیم کنید.
+          </p>
+        </div>
+      ) : null}
+
       {result && result.snapshot.source === "demo" ? (
         <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-[0.72rem] leading-5 text-rose-800">
           این نتیجه <strong className="font-extrabold">آزمایشی و ساختگی</strong> است و از سامانه برق من گرفته

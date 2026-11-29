@@ -519,6 +519,9 @@ export type LookupResponse = {
   existingMeterId: number | null;
   identifier: string;
   identifierType: IdentifierType;
+  /** داده از مسیر جایگزین (پیشخوان ساپا) است و بدهی/مهلت ندارد */
+  degraded?: boolean;
+  notice?: string | null;
 };
 
 export async function quickLookup(
