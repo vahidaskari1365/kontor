@@ -4,6 +4,7 @@ import { Dashboard } from "@/components/Dashboard";
 import { fetchMeterList } from "@/lib/meters";
 import { getProviderStatus } from "@/lib/provider-account";
 import { getProviderConfig } from "@/lib/settings";
+import { errorMessage } from "@/lib/http";
 import type { MeterListResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export default async function HomePage() {
   try {
     data = await fetchMeterList();
   } catch (error) {
-    failure = error instanceof Error ? error.message : "خطای نامشخص در خواندن پایگاه‌داده";
+    failure = errorMessage(error);
   }
 
   try {
@@ -40,11 +41,12 @@ export default async function HomePage() {
           </span>
           <h1 className="m-0 mt-3 text-lg font-extrabold text-ink-900">پایگاه‌داده آماده نیست</h1>
           <p className="m-0 mt-2 text-[0.86rem] leading-6 text-slate-600">
-            جدول‌های نرم‌افزار هنوز ساخته نشده‌اند. برای شروع، اسکیمای Drizzle را روی PostgreSQL اعمال کنید.
+            اتصال به PostgreSQL برقرار نشد. روی ورسل از بخش Storage یک پایگاه‌داده Postgres بسازید و
+            به پروژه وصل کنید (متغیر <span className="num ltr">DATABASE_URL</span> خودکار تزریق
+            می‌شود)؛ جدول‌ها در اولین اجرا خودکار ساخته می‌شوند. روی سیستم خودتان، مقدار{" "}
+            <span className="num ltr">DATABASE_URL</span> را در فایل{" "}
+            <span className="num ltr">.env</span> تنظیم کنید.
           </p>
-          <pre className="ltr mt-4 overflow-x-auto rounded-xl bg-ink-900 p-3 text-left text-[0.78rem] text-brand-200">
-            <code>npx drizzle-kit push</code>
-          </pre>
           {failure ? (
             <p className="mt-3 rounded-xl bg-rose-50 p-2.5 text-[0.72rem] text-rose-700">{failure}</p>
           ) : null}

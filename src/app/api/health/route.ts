@@ -1,5 +1,6 @@
 import { db } from "@/db";
 import { sql } from "drizzle-orm";
+import { errorMessage } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -31,8 +32,8 @@ export async function GET() {
     return Response.json(
       {
         ok: false,
-        error: error instanceof Error ? error.message : "خطای نامشخص",
-        hint: "پایگاه‌داده در دسترس نیست. مقدار DATABASE_URL را بررسی و «npx drizzle-kit push» را اجرا کنید.",
+        error: errorMessage(error),
+        hint: "پایگاه‌داده در دسترس نیست. روی ورسل یک پایگاه‌داده Postgres بسازید (Storage ← Create Database) و به پروژه وصل کنید؛ جدول‌ها در اولین اجرا خودکار ساخته می‌شوند.",
       },
       { status: 500 },
     );
