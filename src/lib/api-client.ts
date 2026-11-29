@@ -144,7 +144,7 @@ function messageForStatus(status: number, url: string): string | null {
   if (status === 504)
     return "سرور در زمان مقرر پاسخ نداد (۵۰۴). وقتی سرویس برق من در دسترس نباشد رخ می‌دهد؛ دوباره تلاش کنید.";
   if (status >= 500)
-    return `خطای داخلی سرور (${status}). اگر برنامه تازه نصب شده، «npx drizzle-kit push» را اجرا کنید و لاگ سرور را ببینید.`;
+    return `خطای داخلی سرور (${status}). چند لحظه صبر کنید و دوباره تلاش کنید.`;
   return null;
 }
 
@@ -223,7 +223,7 @@ export async function readJsonResponse<T = JsonBody>(response: Response): Promis
 
     if (sandboxExpired) {
       const message =
-        "محیط اجرای پیش‌نمایش منقضی شده است (Sandbox Expired). این پیام از پلتفرم میزبانی می‌آید، نه از نرم‌افزار؛ یعنی سندباکس متوقف شده و درخواست‌ها به برنامه نمی‌رسند. از پنل پلتفرم گزینه Restart/Reboot preview را بزنید (یا صفحه پیش‌نمایش را دوباره باز کنید). داده‌های شما در پایگاه‌داده همان محیط ذخیره شده‌اند و با راه‌اندازی مجدد برمی‌گردند. برای استفاده دائمی، برنامه را روی سیستم خودتان اجرا کنید: npm run build و سپس npm run start.";
+        "محیط اجرای پیش‌نمایش منقضی شده است (Sandbox Expired). این پیام از پلتفرم میزبانی می‌آید، نه از نرم‌افزار؛ یعنی سندباکس متوقف شده و درخواست‌ها به برنامه نمی‌رسند. از پنل پلتفرم گزینه Restart/Reboot preview را بزنید (یا صفحه پیش‌نمایش را دوباره باز کنید). داده‌های شما در پایگاه‌داده محلی مرورگر شما ذخیره شده‌اند و با بازگشت محیط در دسترس می‌مانند. برای استفاده دائمی، برنامه را روی سیستم خودتان اجرا کنید: npm run build و سپس npm run start.";
       emitFailure({ kind: "sandbox-expired", title: title || "Sandbox Expired", message, status: response.status });
       throw new ApiError({
         message,

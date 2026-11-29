@@ -42,13 +42,13 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from "@/lib/format";
-import { apiFetch, readJsonResponse, requestJson } from "@/lib/api-client";
+import * as store from "@/lib/store";
 import type {
   ImportResponse,
   MeterDTO,
   MetersSummary,
   ProviderMode,
-  RefreshItemResult,
+  ProviderStatus,
 } from "@/lib/types";
 
 type FilterKey = "all" | "debt" | "unpaid" | "overdue" | "paid" | "error" | "pending";
@@ -73,51 +73,14 @@ const SORTS: { key: SortKey; label: string }[] = [
   { key: "name", label: "بر اساس نام" },
 ];
 
-const CHUNK_SIZE = 4;
-const LARGE_CHUNK_SIZE = 12;
-const CACHE_KEY = "barghino:meters-cache:v1";
-
-type MeterCache = { meters: MeterDTO[]; summary: MetersSummary; savedAt: string };
-
-function readMeterCache(skip: boolean): MeterCache | null {
-  if (skip || typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as MeterCache;
-    if (!Array.isArray(parsed.meters) || !parsed.meters.length || !parsed.savedAt) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-export function Dashboard({
-  initialMeters,
-  initialSummary,
-  providerMode: initialMode,
-  accountConnected: initialConnected,
-  accountMobile,
-  sourceBaseUrl,
-}: {
-  initialMeters: MeterDTO[];
-  initialSummary: MetersSummary;
-  providerMode: ProviderMode;
-  accountConnected: boolean;
-  accountMobile: string;
-  sourceBaseUrl: string;
-}) {
+export function Dashboard() {
   const { toasts, push, dismiss } = useToasts();
-  const cached = readMeterCache(initialMeters.length > 0);
-  const [meters, setMeters] = useState<MeterDTO[]>(initialMeters.length ? initialMeters : cached?.meters ?? []);
-  const [summary, setSummary] = useState<MetersSummary>(
-    initialMeters.length ? initialSummary : cached?.summary ?? initialSummary,
-  );
-  const [providerMode, setProviderMode] = useState<ProviderMode>(initialMode);
-  const [accountConnected, setAccountConnected] = useState(initialConnected);
-  const [cachedAt, setCachedAt] = useState<string | null>(
-    initialMeters.length > 0 ? null : cached?.savedAt ?? null,
-  );
+  const [loading, setLoading] = useState(true);
+  const [meters, setMeters] = useState<MeterDTO[]>([]);
+  const [summary, setSummary] = useState<MetersSummary>(() => store.buildSummary([]));
+  const [providerMode, setProviderMode] = useState<ProviderMode>("public");
+  const [accountConnected, setAccountConnected] = useState(false);
+  const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterKey>("all");
   const [sort, setSort] = useState<SortKey>("newest");
@@ -131,45 +94,29 @@ export function Dashboard({
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  // ذخیره آخرین داده موفق در حافظه مرورگر (برای نمایش هنگام قطع ارتباط)
-  useEffect(() => {
-    if (!meters.length) return;
-    try {
-      window.localStorage.setItem(
-        CACHE_KEY,
-        JSON.stringify({ meters, summary, savedAt: cachedAt ?? new Date().toISOString() }),
-      );
-    } catch {
-      // فضای ذخیره‌سازی در دسترس نیست
-    }
-  }, [meters, summary, cachedAt]);
-
+  // داده‌ها در پایگاه‌داده محلی مرورگر ذخیره می‌شوند و بارگذاری آن‌ها لحظه‌ای است
   const loadMeters = useCallback(async () => {
     try {
-      const response = await apiFetch("/api/meters", { cache: "no-store" });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "دریافت فهرست ناموفق بود.");
-      setMeters(data.meters as MeterDTO[]);
-      setSummary(data.summary as MetersSummary);
-      setCachedAt(null);
-      try {
-        window.localStorage.setItem(
-          CACHE_KEY,
-          JSON.stringify({ meters: data.meters, summary: data.summary, savedAt: new Date().toISOString() }),
-        );
-      } catch {
-        // نادیده بگیر
-      }
-      setProviderMode(data.providerMode as ProviderMode);
-      setAccountConnected((prev) => (data.accountConnected === undefined ? prev : Boolean(data.accountConnected)));
+      const data = await store.fetchMeterList();
+      setMeters(data.meters);
+      setSummary(data.summary);
+      setProviderMode(data.providerMode);
+      setAccountConnected(data.accountConnected);
+      setStatus(await store.getProviderStatus());
       setSelected((prev) => {
-        const ids = new Set((data.meters as MeterDTO[]).map((meter) => meter.id));
+        const ids = new Set(data.meters.map((meter) => meter.id));
         return new Set([...prev].filter((id) => ids.has(id)));
       });
     } catch (error) {
-      push("error", "دریافت فهرست کنتورها ناموفق بود", error instanceof Error ? error.message : undefined);
+      push("error", "خواندن داده‌های محلی ناموفق بود", error instanceof Error ? error.message : undefined);
+    } finally {
+      setLoading(false);
     }
   }, [push]);
+
+  useEffect(() => {
+    void loadMeters();
+  }, [loadMeters]);
 
   const filtered = useMemo(() => {
     const query = search.trim();
@@ -247,34 +194,14 @@ export function Dashboard({
     setProgress({ done: 0, total: targets.length });
     let success = 0;
     let failure = 0;
-    const chunkSize = targets.length > 30 ? LARGE_CHUNK_SIZE : CHUNK_SIZE;
 
     try {
-      for (let i = 0; i < targets.length; i += chunkSize) {
-        const chunk = targets.slice(i, i + chunkSize);
-        const data = await requestJson<{
-          results: RefreshItemResult[];
-          meters: MeterDTO[];
-          summary: MetersSummary;
-          providerMode: ProviderMode;
-          accountConnected?: boolean;
-        }>({
-          path: "/api/meters/refresh",
-          method: "POST",
-          body: { ids: chunk },
-          getFallback: `/api/meters/refresh?ids=${chunk.join(",")}`,
-        });
-        if (data?.error) throw new Error(data.error);
-        setMeters(data.meters as MeterDTO[]);
-        setSummary(data.summary as MetersSummary);
-        setProviderMode(data.providerMode as ProviderMode);
-      setAccountConnected((prev) => (data.accountConnected === undefined ? prev : Boolean(data.accountConnected)));
-        setAccountConnected((prev) => (data.accountConnected === undefined ? prev : Boolean(data.accountConnected)));
-        const results = (data.results ?? []) as RefreshItemResult[];
-        success += results.filter((result) => result.ok).length;
-        failure += results.filter((result) => !result.ok).length;
-        setProgress({ done: Math.min(targets.length, i + chunk.length), total: targets.length });
-      }
+      const results = await store.refreshMetersByIds(targets, {
+        onProgress: (done, total) => setProgress({ done, total }),
+      });
+      success += results.filter((result) => result.ok).length;
+      failure += results.filter((result) => !result.ok).length;
+      await loadMeters();
 
       if (failure === 0) {
         push(
@@ -306,10 +233,8 @@ export function Dashboard({
     setDeleting(true);
     try {
       const ids = pendingDelete.map((meter) => meter.id);
-      const response = await apiFetch(`/api/meters?ids=${ids.join(",")}`, { method: "DELETE" });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "حذف ناموفق بود.");
-      push("success", "حذف انجام شد", `${formatNumber(data.deleted ?? ids.length)} کنتور از فهرست حذف شد.`);
+      const deleted = await store.deleteMeters(ids);
+      push("success", "حذف انجام شد", `${formatNumber(deleted)} کنتور از فهرست حذف شد.`);
       setPendingDelete(null);
       setSelected(new Set());
       await loadMeters();
@@ -338,14 +263,16 @@ export function Dashboard({
 
   async function addDemoMeter() {
     try {
-      const response = await apiFetch("/api/meters", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ identifier: "1819412638343", identifierType: "meter", label: "کنتور نمونه" }),
+      const result = await store.addMeterAndFetch({
+        identifier: "1819412638343",
+        identifierType: "meter",
+        label: "کنتور نمونه",
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "افزودن شماره نمونه ناموفق بود.");
-      push("success", "کنتور نمونه اضافه شد", "شماره ۱۸۱۹۴۱۲۶۳۸۳۴۳ به فهرست پایش اضافه شد.");
+      push(
+        "success",
+        "کنتور نمونه اضافه شد",
+        result.warning ?? "شماره ۱۸۱۹۴۱۲۶۳۸۳۴۳ به فهرست پایش اضافه شد.",
+      );
       await loadMeters();
     } catch (error) {
       push("error", "افزودن شماره نمونه ناموفق بود", error instanceof Error ? error.message : undefined);
@@ -464,23 +391,6 @@ export function Dashboard({
         />
       </section>
 
-      {cachedAt ? (
-        <div className="flex flex-col gap-2 rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3 text-slate-700 sm:flex-row sm:items-center sm:justify-between">
-          <p className="m-0 flex items-start gap-2 text-[0.78rem] leading-6">
-            <Clock3 className="mt-1 size-4 shrink-0 text-slate-500" />
-            <span>
-              <strong className="font-extrabold">نمایش آخرین داده ذخیره‌شده در مرورگر.</strong> ارتباط با سرور
-              برنامه برقرار نیست، بنابراین اطلاعات از حافظه همین مرورگر نمایش داده می‌شود (ذخیره:{" "}
-              {formatJalaliDateTime(cachedAt)}). به‌روزرسانی برای دریافت داده تازه لازم است.
-            </span>
-          </p>
-          <button type="button" className="btn btn-ghost shrink-0" onClick={() => void loadMeters()}>
-            <RefreshCw className="size-4" />
-            تلاش مجدد
-          </button>
-        </div>
-      ) : null}
-
       {summary.errorCount > 0 && providerMode !== "demo" ? (
         <div className="flex flex-col gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center sm:justify-between">
           <p className="m-0 flex items-start gap-2 text-[0.78rem] leading-6">
@@ -541,8 +451,8 @@ export function Dashboard({
           <p className="m-0 flex items-start gap-2 text-[0.78rem] leading-6">
             <BadgeCheck className="mt-1 size-4 shrink-0 text-emerald-600" />
             <span>
-              <strong className="font-extrabold">متصل به حساب برق من ({toPersianDigits(accountMobile)}).</strong>{" "}
-              استعلام‌ها مستقیماً از سرویس <span className="num ltr">{sourceBaseUrl}</span> گرفته می‌شود
+              <strong className="font-extrabold">متصل به حساب برق من ({toPersianDigits(status?.mobile ?? "")}).</strong>{" "}
+              استعلام‌ها مستقیماً از سرویس <span className="num ltr">{status?.baseUrl ?? "https://uiapi2.saapa.ir"}</span> گرفته می‌شود
               (بدهی، مصرف دوره، مهلت پرداخت).
             </span>
           </p>
@@ -708,7 +618,12 @@ export function Dashboard({
         ) : null}
 
         <div className="mt-3">
-          {meters.length === 0 ? (
+          {loading ? (
+            <div className="space-y-2 py-6">
+              <div className="skeleton h-10 rounded-xl" />
+              <div className="skeleton h-16 rounded-xl" />
+            </div>
+          ) : meters.length === 0 ? (
             <EmptyState
               onImport={() => setImportOpen(true)}
               onAdd={() => setAddOpen(true)}

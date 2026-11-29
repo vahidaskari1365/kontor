@@ -170,6 +170,20 @@ export type ProviderStatus = {
 
 export type OtpStep = "code-sent" | "connected";
 
+/** قبض شناخته‌شدهٔ حساب برق من (کش سمت مرورگر — نگاشت شماره بدنه به شناسه قبض) */
+export type CachedBill = {
+  billIdentifier: string;
+  serialNumber: string | null;
+  title: string | null;
+  debtRial: number;
+  isPaid: boolean;
+  companyTitle: string | null;
+  city: string | null;
+  customerName: string | null;
+  marketType: string | null;
+  lastSeenAt: string;
+};
+
 export type SettingsDTO = {
   providerMode: ProviderMode;
   apiBaseUrl: string;

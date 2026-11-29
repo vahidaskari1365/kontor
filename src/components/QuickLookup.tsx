@@ -26,7 +26,7 @@ import {
   validateIdentifier,
 } from "@/lib/format";
 import type { IdentifierType, MeterDTO, MeterSnapshot } from "@/lib/types";
-import { apiFetch, readJsonResponse, requestJson } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
 type LookupResult = {
   snapshot: MeterSnapshot;
@@ -61,16 +61,10 @@ export function QuickLookup({
     setError(null);
     setResult(null);
     try {
-      const data = await requestJson({
-        path: "/api/lookup",
-        method: "POST",
-        body: { identifier: validation.value, identifierType: type },
-        getFallback: `/api/lookup?identifier=${validation.value}&type=${type}`,
-      });
-      if (data?.error) throw new Error(data.error);
+      const data = await store.quickLookup(validation.value, type);
       setResult({
-        snapshot: data.snapshot as MeterSnapshot,
-        existingMeterId: data.existingMeterId ?? null,
+        snapshot: data.snapshot,
+        existingMeterId: data.existingMeterId,
         identifier: data.identifier,
         identifierType: data.identifierType,
       });
@@ -85,23 +79,17 @@ export function QuickLookup({
     if (!result) return;
     setAdding(true);
     try {
-      const response = await apiFetch("/api/meters", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          identifier: result.identifier,
-          identifierType: result.identifierType,
-        }),
+      const added = await store.addMeterAndFetch({
+        identifier: result.identifier,
+        identifierType: result.identifierType,
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "افزودن کنتور ناموفق بود.");
-      onAdded(data.meter as MeterDTO);
+      onAdded(added.meter as MeterDTO);
       pushToast(
         "success",
         "کنتور به فهرست پایش اضافه شد",
-        data.warning ? String(data.warning) : "با زدن دکمه به‌روزرسانی، همه کنتورها استعلام می‌شوند.",
+        added.warning ?? "با زدن دکمه به‌روزرسانی، همه کنتورها استعلام می‌شوند.",
       );
-      setResult((prev) => (prev ? { ...prev, existingMeterId: (data.meter as MeterDTO).id } : prev));
+      setResult((prev) => (prev ? { ...prev, existingMeterId: (added.meter as MeterDTO).id } : prev));
     } catch (addError) {
       pushToast("error", "افزودن ناموفق بود", addError instanceof Error ? addError.message : undefined);
     } finally {

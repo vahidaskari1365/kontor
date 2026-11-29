@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { SandboxGuard } from "@/components/SandboxGuard";
 import { SiteHeader } from "@/components/SiteHeader";
-import { getProviderConfig } from "@/lib/settings";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -11,15 +10,7 @@ export const metadata: Metadata = {
     "شماره بدنه کنتور یا شناسه قبض را وارد کنید، فایل اکسل کنتورها را بارگذاری کنید و بدهی و مصرف همه کنتورها را یک‌جا ببینید.",
 };
 
-export default async function RootLayout({ children }: { children: ReactNode }) {
-  let providerMode: "public" | "live" | "demo" = "public";
-  try {
-    const config = await getProviderConfig();
-    providerMode = config.providerMode;
-  } catch {
-    providerMode = "public";
-  }
-
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="fa" dir="rtl">
       <head>
@@ -32,7 +23,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         />
       </head>
       <body className="min-h-screen antialiased">
-        <SiteHeader providerMode={providerMode} />
+        <SiteHeader />
         <main className="mx-auto w-full max-w-[1280px] px-4 pb-16 pt-5 sm:px-6 lg:px-8">
           {children}
         </main>

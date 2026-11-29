@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   BadgeCheck,
@@ -17,11 +16,11 @@ import {
 } from "lucide-react";
 import { ToastStack, useToasts } from "@/components/Toast";
 import type { ProviderMode, SettingsDTO } from "@/lib/types";
-import { apiFetch, describeError, readJsonResponse } from "@/lib/api-client";
+import { describeError, requestJson } from "@/lib/api-client";
 import { ConnectionCheck } from "@/components/ConnectionCheck";
+import * as store from "@/lib/store";
 
 export function SettingsForm({ initial }: { initial: SettingsDTO }) {
-  const router = useRouter();
   const { toasts, push, dismiss } = useToasts();
   const [providerMode, setProviderMode] = useState<ProviderMode>(initial.providerMode);
   const [apiBaseUrl, setApiBaseUrl] = useState(initial.apiBaseUrl);
@@ -52,15 +51,27 @@ export function SettingsForm({ initial }: { initial: SettingsDTO }) {
   async function runDiagnostics() {
     setDiagnosing(true);
     try {
-      const response = await apiFetch("/api/diagnose");
-      const data = await readJsonResponse(response);
-      setDiagnose(data as typeof diagnose);
+      const config = await store.resolveProviderConfig();
+      const response = await requestJson<{
+        health?: { ok?: boolean; schemaReady?: boolean; providerBase?: string; latencyMs?: number; hint?: string; error?: string };
+        provider?: {
+          reachable: boolean;
+          message: string;
+          status?: number;
+          blockedReason?: string | null;
+          advice?: string;
+          baseUrl?: string;
+          usedProxy?: boolean;
+          stages?: { stage: string; ok: boolean; detail: string; ms: number }[];
+        };
+      }>({ path: "/api/diagnose", method: "POST", body: { config } });
+      setDiagnose(response as typeof diagnose);
       push(
         "info",
         "بررسی سیستم انجام شد",
-        data?.provider?.reachable
-          ? "پایگاه‌داده سالم است و سرویس برق من پاسخ می‌دهد."
-          : "پایگاه‌داده سالم است اما سرویس برق من در دسترس نیست (یا دسترسی ندارد).",
+        response?.provider?.reachable
+          ? "ذخیره‌سازی محلی سالم است و سرویس برق من پاسخ می‌دهد."
+          : "ذخیره‌سازی محلی سالم است اما سرویس برق من در دسترس نیست (یا دسترسی ندارد).",
       );
     } catch (error) {
       push("error", "بررسی سیستم ناموفق بود", describeError(error));
@@ -72,25 +83,18 @@ export function SettingsForm({ initial }: { initial: SettingsDTO }) {
   async function save() {
     setSaving(true);
     try {
-      const response = await apiFetch("/api/settings", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          providerMode,
-          apiBaseUrl,
-          apiKey,
-          proxyUrl,
-          httpMethod,
-          amountUnit,
-          timeoutMs: Number(timeoutMs) || 12000,
-        }),
+      const next = await store.saveSettingsDTO({
+        providerMode,
+        apiBaseUrl,
+        apiKey,
+        proxyUrl,
+        httpMethod,
+        amountUnit,
+        timeoutMs: Number(timeoutMs) || 12000,
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "ذخیره تنظیمات ناموفق بود.");
-      setSaved(data.settings as SettingsDTO);
+      setSaved(next);
       setApiKey("");
       push("success", "تنظیمات ذخیره شد", "از این پس استعلام‌ها با تنظیمات جدید انجام می‌شود.");
-      router.refresh();
     } catch (error) {
       push("error", "ذخیره ناموفق بود", error instanceof Error ? error.message : undefined);
     } finally {
@@ -101,17 +105,21 @@ export function SettingsForm({ initial }: { initial: SettingsDTO }) {
   async function testConnection() {
     setTesting(true);
     try {
-      const response = await apiFetch("/api/settings/test", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ identifier: sample }),
-      });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "تست اتصال ناموفق بود.");
+      const config = await store.resolveProviderConfig();
+      const account = await store.getAccount();
+      const billsCache = await store.getBillsCache();
+      const data = await requestJson<{ error?: string; sample?: { customerName?: string; debtAmount?: number; consumptionKwh?: number } }>(
+        {
+          path: "/api/settings/test",
+          method: "POST",
+          body: { identifier: sample, config, token: account?.token ?? null, billsCache: billsCache.slice(0, 200) },
+        },
+      );
+      if (data?.error) throw new Error(data.error);
       push(
         "success",
         "تست اتصال موفق بود",
-        `نام مشترک: ${data.sample?.customerName ?? "—"} · بدهی: ${data.sample?.debtAmount ?? 0} تومان · مصرف: ${data.sample?.consumptionKwh ?? 0} کیلووات‌ساعت`,
+        `نام مشترک: ${data?.sample?.customerName ?? "—"} · بدهی: ${data?.sample?.debtAmount ?? 0} تومان · مصرف: ${data?.sample?.consumptionKwh ?? 0} کیلووات‌ساعت`,
       );
     } catch (error) {
       push("error", "تست اتصال ناموفق بود", error instanceof Error ? error.message : undefined);
@@ -325,13 +333,8 @@ export function SettingsForm({ initial }: { initial: SettingsDTO }) {
           <p className="m-0 mt-2 flex flex-wrap items-center gap-2 text-[0.7rem] text-slate-400">
             <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
               <ShieldCheck className="size-3.5" />
-              توکن فقط سمت سرور نگهداری می‌شود
+              توکن و تنظیمات فقط در مرورگر خودتان ذخیره می‌شود
             </span>
-            {saved.envConfigured ? (
-              <span className="chip border border-sky-200 bg-sky-50 text-sky-700">
-                متغیرهای محیطی نیز تنظیم شده‌اند
-              </span>
-            ) : null}
             {saved.updatedAt ? <span>آخرین ذخیره ثبت شده است</span> : null}
           </p>
         </section>
@@ -349,17 +352,14 @@ export function SettingsForm({ initial }: { initial: SettingsDTO }) {
             </button>
           </div>
           <p className="m-0 mt-1 text-[0.74rem] leading-6 text-slate-500">
-            اگر صفحه خطای عجیب داد یا پاسخ JSON نبود، این بررسی نشان می‌دهد مشکل از پایگاه‌داده است یا از دسترسی
-            به سرویس برق من.
+            اگر صفحه خطای عجیب داد یا پاسخ JSON نبود، این بررسی نشان می‌دهد مشکل از ذخیره‌سازی مرورگر است یا از
+            دسترسی به سرویس برق من.
           </p>
           {diagnose ? (
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[0.76rem] leading-6">
-                <p className="m-0 font-bold text-ink-900">پایگاه‌داده</p>
-                <p className="m-0">
-                  {diagnose.health?.ok ? "متصل است" : "در دسترس نیست"} · جدول‌ها:{" "}
-                  {diagnose.health?.schemaReady ? "ساخته شده" : "ساخته نشده"}
-                </p>
+                <p className="m-0 font-bold text-ink-900">ذخیره‌سازی محلی مرورگر</p>
+                <p className="m-0">{diagnose.health?.ok ? "آماده است" : "در دسترس نیست"}</p>
                 {diagnose.health?.providerBase ? (
                   <p className="num ltr m-0 text-[0.68rem] text-slate-500">{diagnose.health.providerBase}</p>
                 ) : null}

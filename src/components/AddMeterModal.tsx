@@ -5,7 +5,7 @@ import { Loader2, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { validateIdentifier } from "@/lib/format";
 import type { IdentifierType, MeterDTO } from "@/lib/types";
-import { apiFetch, readJsonResponse } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
 export function AddMeterModal({
   open,
@@ -41,19 +41,13 @@ export function AddMeterModal({
     setSaving(true);
     setError(null);
     try {
-      const response = await apiFetch("/api/meters", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          identifier: validation.value,
-          identifierType,
-          label,
-          groupName,
-        }),
+      const result = await store.addMeterAndFetch({
+        identifier: validation.value,
+        identifierType,
+        label: label.trim() || null,
+        groupName: groupName.trim() || null,
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "ثبت کنتور ناموفق بود.");
-      onSuccess(data.meter as MeterDTO, data.warning ? String(data.warning) : undefined);
+      onSuccess(result.meter, result.warning);
       setIdentifier("");
       setLabel("");
       setGroupName("");

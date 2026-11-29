@@ -21,6 +21,7 @@ import {
   readJsonResponse,
   type TransportCheck,
 } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
 type DiagnoseResult = {
   health?: {
@@ -60,7 +61,7 @@ export function ConnectionCheck() {
       const healthCheck = await checkTransport("/api/health");
       setTransport(healthCheck);
 
-      const lookupProbe = await checkTransport("/api/meters");
+      const lookupProbe = await checkTransport("/api/config");
       setLookupCheck(lookupProbe);
 
       if (!healthCheck.isJson) {
@@ -71,7 +72,12 @@ export function ConnectionCheck() {
       }
 
       try {
-        const response = await apiFetch("/api/diagnose");
+        const config = await store.resolveProviderConfig();
+        const response = await apiFetch("/api/diagnose", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ config }),
+        });
         const data = await readJsonResponse<DiagnoseResult>(response);
         setDiagnose(data as DiagnoseResult);
       } catch (error) {
@@ -95,7 +101,7 @@ export function ConnectionCheck() {
         type="button"
         className="btn btn-ghost"
         onClick={openAndRun}
-        title="بررسی سلامت پایگاه‌داده و دسترسی به سرویس برق من"
+        title="بررسی سلامت ذخیره‌سازی محلی و دسترسی به سرویس برق من"
       >
         <Activity className="size-4 text-emerald-600" />
         بررسی اتصال
@@ -115,7 +121,7 @@ export function ConnectionCheck() {
               اجرای بررسی
             </button>
             <span className="text-[0.72rem] text-slate-500">
-              مسیرهای بررسی‌شده: /api/health، /api/meters، /api/diagnose
+              مسیرهای بررسی‌شده: /api/health، /api/config، /api/diagnose
             </span>
           </div>
 
@@ -168,12 +174,9 @@ export function ConnectionCheck() {
               >
                 <p className="m-0 flex items-center gap-1.5 font-extrabold">
                   <Database className="size-4" />
-                  پایگاه‌داده
+                  ذخیره‌سازی محلی مرورگر
                 </p>
-                <p className="m-0">
-                  اتصال: {diagnose.health?.ok ? "سالم" : "برقرار نیست"} · جدول‌ها:{" "}
-                  {diagnose.health?.schemaReady ? "ساخته شده" : "ساخته نشده"}
-                </p>
+                <p className="m-0">وضعیت: {diagnose.health?.ok ? "آماده است" : "در دسترس نیست"}</p>
                 {diagnose.health?.providerMode ? (
                   <p className="m-0">حالت داده: {modeLabel(diagnose.health.providerMode)}</p>
                 ) : null}
@@ -234,8 +237,7 @@ export function ConnectionCheck() {
               <li>صفحه را با لینک اصلی پیش‌نمایش باز کنید تا توکن دسترسی همراه درخواست‌ها ارسال شود.</li>
               <li>
                 اگر در حال اجرای محلی هستید: <code className="num ltr">npm run build</code> و سپس{" "}
-                <code className="num ltr">npm run start</code> را اجرا کنید (نه فقط dev)، و{" "}
-                <code className="num ltr">npx drizzle-kit push</code> را فراموش نکنید.
+                <code className="num ltr">npm run start</code> را اجرا کنید (نه فقط dev)،
               </li>
               <li>
                 اگر «سرویس برق من: در دسترس نیست» بود، آدرس سرویس را در تنظیمات به یک واسط/پراکسی داخل ایران

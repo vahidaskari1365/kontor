@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { BookOpenText, LayoutDashboard, Radio, Settings2, Zap } from "lucide-react";
+import * as store from "@/lib/store";
 
 const NAV = [
   { href: "/", label: "داشبورد", icon: LayoutDashboard },
@@ -10,8 +12,13 @@ const NAV = [
   { href: "/help", label: "راهنما", icon: BookOpenText },
 ];
 
-export function SiteHeader({ providerMode }: { providerMode: "public" | "live" | "demo" }) {
+export function SiteHeader() {
   const pathname = usePathname();
+  const [providerMode, setProviderMode] = useState<"public" | "live" | "demo">("public");
+
+  useEffect(() => {
+    void store.getStoredSettings().then((settings) => setProviderMode(settings.providerMode));
+  }, []);
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/70 bg-white/85 backdrop-blur-xl">

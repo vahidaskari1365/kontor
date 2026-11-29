@@ -14,7 +14,7 @@ import { Modal } from "@/components/Modal";
 import { downloadTemplate, parseSpreadsheet, type ParseResult } from "@/lib/excel";
 import { IDENTIFIER_TYPE_LABELS, formatNumber, toPersianDigits } from "@/lib/format";
 import type { ImportResponse } from "@/lib/types";
-import { apiFetch, readJsonResponse } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
 type Step = "pick" | "preview" | "done";
 
@@ -78,18 +78,12 @@ export function ImportModal({
     setImporting(true);
     setError(null);
     try {
-      const response = await apiFetch("/api/meters/import", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          fileName: parsed.fileName,
-          autoRefresh,
-          rows: parsed.rows,
-        }),
+      const result = await store.importMeters({
+        fileName: parsed.fileName,
+        autoRefresh,
+        rows: parsed.rows,
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "بارگذاری ناموفق بود.");
-      setResult(data as ImportResponse);
+      setResult(result);
       setStep("done");
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "بارگذاری ناموفق بود.");

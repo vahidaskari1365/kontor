@@ -1,13 +1,16 @@
+"use client";
+
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
 import {
   ArrowRight,
   CalendarClock,
   CircleDollarSign,
   Gauge,
+  Loader2,
   MapPin,
   ReceiptText,
-  ShieldCheck,
   Sparkles,
   TriangleAlert,
   UserRound,
@@ -27,20 +30,58 @@ import {
   formatToman,
   toPersianDigits,
 } from "@/lib/format";
-import { getMeterById, getMeterHistory } from "@/lib/meters";
+import * as store from "@/lib/store";
+import type { MeterDTO, ReadingDTO } from "@/lib/types";
 
-export const dynamic = "force-dynamic";
+export default function MeterDetailPage() {
+  const params = useParams<{ id: string }>();
+  const meterId = Number(params?.id);
+  const valid = Number.isInteger(meterId) && meterId > 0;
 
-export default async function MeterDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const meterId = Number(id);
-  if (!Number.isInteger(meterId) || meterId <= 0) notFound();
+  const [loading, setLoading] = useState(true);
+  const [meter, setMeter] = useState<MeterDTO | null>(null);
+  const [history, setHistory] = useState<ReadingDTO[]>([]);
 
-  const meter = await getMeterById(meterId);
-  if (!meter) notFound();
-  const history = await getMeterHistory(meterId);
+  const reload = useCallback(async () => {
+    if (!valid) return;
+    const dto = await store.getMeterById(meterId);
+    setMeter(dto);
+    if (dto) {
+      setHistory(await store.getMeterHistory(meterId));
+    }
+    setLoading(false);
+  }, [meterId, valid]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  if (!valid) {
+    return <NotFoundBox />;
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-16 text-slate-500">
+        <Loader2 className="size-5 animate-spin" />
+        <span className="ms-2 text-[0.8rem]">در حال خواندن داده‌های محلی...</span>
+      </div>
+    );
+  }
+
+  if (!meter) {
+    return (
+      <div className="space-y-4">
+        <NotFoundBox />
+        <p className="m-0 text-center text-[0.76rem] text-slate-500">
+          اگر تا حالا کنتورها را در این مرورگر ثبت نکرده‌اید، داده‌های مرورگرهای دیگر اینجا نمایش داده
+          نمی‌شود؛ داده‌ها در پایگاه‌داده محلی همین مرورگر ذخیره می‌شوند.
+        </p>
+      </div>
+    );
+  }
+
   const reading = meter.reading;
-
   const title = meter.label || reading?.customerName || `کنتور ${toPersianDigits(meter.identifier)}`;
 
   return (
@@ -104,8 +145,8 @@ export default async function MeterDetailPage({ params }: { params: Promise<{ id
             برای دریافت اطلاعات جدید، دکمه «استعلام مجدد» را بزنید.
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <ManualEntry meter={meter} />
-            <MeterActions meter={meter} />
+            <ManualEntry meter={meter} onDone={() => void reload()} />
+            <MeterActions meter={meter} onDone={() => void reload()} />
           </div>
         </div>
       </section>
@@ -286,7 +327,7 @@ export default async function MeterDetailPage({ params }: { params: Promise<{ id
           <div>
             <h2 className="m-0 text-[0.98rem] font-extrabold text-ink-900">تاریخچه استعلام‌ها</h2>
             <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
-              هر بار استعلام، یک نسخه از اطلاعات بدهی و مصرف ذخیره می‌شود.
+              هر بار استعلام، یک نسخه از اطلاعات بدهی و مصرف در همین مرورگر ذخیره می‌شود.
             </p>
           </div>
           <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
@@ -335,6 +376,23 @@ export default async function MeterDetailPage({ params }: { params: Promise<{ id
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+function NotFoundBox() {
+  return (
+    <div className="mx-auto mt-10 max-w-md text-center">
+      <div className="surface p-6">
+        <h1 className="m-0 text-[1.1rem] font-extrabold text-ink-900">کنتور پیدا نشد</h1>
+        <p className="m-0 mt-2 text-[0.78rem] leading-6 text-slate-500">
+          شناسه وارد شده معتبر نیست یا این کنتور در پایگاه‌داده محلی این مرورگر ثبت نشده است.
+        </p>
+        <Link href="/" className="btn btn-primary mt-4 inline-flex">
+          <ArrowRight className="size-4" />
+          بازگشت به داشبورد
+        </Link>
+      </div>
     </div>
   );
 }

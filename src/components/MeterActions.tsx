@@ -12,9 +12,9 @@ import {
 import { Modal } from "@/components/Modal";
 import { ToastStack, useToasts } from "@/components/Toast";
 import type { MeterDTO } from "@/lib/types";
-import { apiFetch, readJsonResponse } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
-export function MeterActions({ meter }: { meter: MeterDTO }) {
+export function MeterActions({ meter, onDone }: { meter: MeterDTO; onDone?: () => void }) {
   const router = useRouter();
   const { toasts, push, dismiss } = useToasts();
   const [refreshing, setRefreshing] = useState(false);
@@ -28,20 +28,14 @@ export function MeterActions({ meter }: { meter: MeterDTO }) {
   async function refresh() {
     setRefreshing(true);
     try {
-      const response = await apiFetch("/api/meters/refresh", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ids: [meter.id] }),
-      });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "استعلام ناموفق بود.");
-      const result = (data.results ?? []).find((item: { id: number; ok: boolean; error?: string }) => item.id === meter.id);
+      const results = await store.refreshMetersByIds([meter.id]);
+      const result = results.find((item) => item.id === meter.id);
       if (result && !result.ok) {
         push("error", "استعلام انجام نشد", result.error ?? "متن خطا در بالای صفحه نمایش داده شد.");
       } else {
         push("success", "اطلاعات کنتور به‌روز شد", "بدهی و مصرف دوره جاری دوباره دریافت شد.");
       }
-      router.refresh();
+      onDone?.();
     } catch (error) {
       push("error", "استعلام ناموفق بود", error instanceof Error ? error.message : undefined);
     } finally {
@@ -52,16 +46,13 @@ export function MeterActions({ meter }: { meter: MeterDTO }) {
   async function saveLabel() {
     setSaving(true);
     try {
-      const response = await apiFetch(`/api/meters/${meter.id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ label: label.trim() || null, groupName: groupName.trim() || null }),
+      await store.updateMeter(meter.id, {
+        label: label.trim() || null,
+        groupName: groupName.trim() || null,
       });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "ذخیره ناموفق بود.");
       push("success", "برچسب کنتور ذخیره شد");
       setEditOpen(false);
-      router.refresh();
+      onDone?.();
     } catch (error) {
       push("error", "ذخیره ناموفق بود", error instanceof Error ? error.message : undefined);
     } finally {
@@ -72,11 +63,8 @@ export function MeterActions({ meter }: { meter: MeterDTO }) {
   async function remove() {
     setDeleting(true);
     try {
-      const response = await apiFetch(`/api/meters/${meter.id}`, { method: "DELETE" });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "حذف ناموفق بود.");
+      await store.deleteMeters([meter.id]);
       router.push("/");
-      router.refresh();
     } catch (error) {
       push("error", "حذف ناموفق بود", error instanceof Error ? error.message : undefined);
       setDeleting(false);

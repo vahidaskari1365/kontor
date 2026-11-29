@@ -1,17 +1,16 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Loader2, PencilLine, Save } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { ToastStack, useToasts } from "@/components/Toast";
-import { apiFetch, describeError, readJsonResponse } from "@/lib/api-client";
+import { describeError } from "@/lib/api-client";
 import { toEnglishDigits } from "@/lib/format";
 import type { MeterDTO } from "@/lib/types";
+import * as store from "@/lib/store";
 
 /** ثبت دستی بدهی/مصرف وقتی سرویس برق من از شبکه در دسترس نیست */
-export function ManualEntry({ meter }: { meter: MeterDTO }) {
-  const router = useRouter();
+export function ManualEntry({ meter, onDone }: { meter: MeterDTO; onDone?: () => void }) {
   const { toasts, push, dismiss } = useToasts();
   const [open, setOpen] = useState(false);
   const [debt, setDebt] = useState(meter.reading ? String(meter.reading.debtAmount) : "");
@@ -27,20 +26,15 @@ export function ManualEntry({ meter }: { meter: MeterDTO }) {
     setSaving(true);
     setError(null);
     try {
-      const response = await apiFetch(`/api/meters/${meter.id}/manual`, {
-        method: "POST",
-        body: JSON.stringify({
-          debtAmount: toEnglishDigits(debt),
-          consumptionKwh: toEnglishDigits(usage),
-          periodLabel: period,
-          billStatus: status,
-        }),
+      await store.saveManualReading(meter.id, {
+        debtAmount: toEnglishDigits(debt),
+        consumptionKwh: toEnglishDigits(usage),
+        periodLabel: period,
+        billStatus: status,
       });
-      const data = await readJsonResponse(response);
-      if (data.error) throw new Error(String(data.error));
       push("success", "مقادیر دستی ذخیره شد", "این رکورد با برچسب «ثبت دستی» در تاریخچه و گزارش اکسل می‌آید.");
       setOpen(false);
-      router.refresh();
+      onDone?.();
     } catch (submitError) {
       setError(describeError(submitError));
     } finally {

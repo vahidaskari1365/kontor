@@ -1,35 +1,25 @@
 import { NextResponse } from "next/server";
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
 import { errorMessage } from "@/lib/http";
 import { getSaapaBaseUrl } from "@/lib/electricity/saapa";
 import { checkProviderNetwork } from "@/lib/network-check";
-import { getProviderConfig } from "@/lib/settings";
+import type { ProviderConfig } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-/** بررسی سلامت پایگاه‌داده و دسترسی به سرویس برق من — همیشه JSON */
-export async function GET() {
-  let health: Record<string, unknown> = { ok: false };
-  try {
-    await db.execute(sql`select 1`);
-    let schemaReady = true;
-    try {
-      await db.execute(
-        sql`select count(*) from meters, meter_readings, saapa_bills, provider_accounts, app_settings`,
-      );
-    } catch {
-      schemaReady = false;
-    }
-    health = { ok: true, schemaReady };
-  } catch (error) {
-    health = {
-      ok: false,
-      error: errorMessage(error),
-      hint: "DATABASE_URL را بررسی کنید و «npx drizzle-kit push» را اجرا کنید.",
-    };
-  }
+type Body = { config?: Partial<ProviderConfig> };
+
+/** بررسی سلامت: ذخیره‌سازی مرورگر + دسترسی به سرویس برق من — همیشه JSON */
+async function runDiagnose(config?: Partial<ProviderConfig>) {
+  const apiBaseUrl = config?.apiBaseUrl?.trim() || "";
+
+  // پایگاه‌داده محلی مرورگر است و همیشه آماده است؛ فقط دسترسی شبکه بررسی می‌شود
+  const health: Record<string, unknown> = {
+    ok: true,
+    schemaReady: true,
+    storage: "browser",
+    providerMode: config?.providerMode ?? "public",
+  };
 
   let provider = {
     reachable: false,
@@ -43,13 +33,12 @@ export async function GET() {
   };
 
   try {
-    const config = await getProviderConfig();
-    const base = getSaapaBaseUrl(config.apiBaseUrl);
+    const base = getSaapaBaseUrl(apiBaseUrl);
     health.providerBase = base;
-    health.providerMode = config.providerMode;
-    health.proxyConfigured = Boolean(config.proxyUrl);
+    const proxyUrl = config?.proxyUrl?.trim() || "";
+    health.proxyConfigured = Boolean(proxyUrl);
 
-    const report = await checkProviderNetwork(base, config.proxyUrl);
+    const report = await checkProviderNetwork(base, proxyUrl);
     provider = {
       reachable: report.reachable,
       status: 0,
@@ -65,4 +54,20 @@ export async function GET() {
   }
 
   return NextResponse.json({ health, provider, generatedAt: new Date().toISOString() });
+}
+
+/** نسخهٔ GET با پیش‌فرض‌های محیط (برای بررسی سریع از مرورگر) */
+export async function GET() {
+  return runDiagnose();
+}
+
+/** نسخهٔ POST با تنظیمات مرورگر کاربر (پیشنهادی) */
+export async function POST(request: Request) {
+  let body: Body | null = null;
+  try {
+    body = await request.json();
+  } catch {
+    body = null;
+  }
+  return runDiagnose(body?.config);
 }

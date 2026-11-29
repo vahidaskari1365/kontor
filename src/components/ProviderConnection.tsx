@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   BadgeCheck,
@@ -21,12 +20,17 @@ import {
 import { ToastStack, useToasts } from "@/components/Toast";
 import { formatJalaliDateTime, formatNumber, formatToman, toPersianDigits, toEnglishDigits } from "@/lib/format";
 import type { ProviderStatus } from "@/lib/types";
-import { apiFetch, readJsonResponse } from "@/lib/api-client";
+import * as store from "@/lib/store";
 
 type Step = "mobile" | "code" | "connected";
 
-export function ProviderConnection({ initialStatus }: { initialStatus: ProviderStatus }) {
-  const router = useRouter();
+export function ProviderConnection({
+  initialStatus,
+  onStatusChange,
+}: {
+  initialStatus: ProviderStatus;
+  onStatusChange?: (status: ProviderStatus) => void;
+}) {
   const { toasts, push, dismiss } = useToasts();
   const [status, setStatus] = useState<ProviderStatus>(initialStatus);
   const [step, setStep] = useState<Step>(initialStatus.connected ? "connected" : "mobile");
@@ -41,17 +45,7 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
     setError(null);
     setHint(null);
     try {
-      const response = await apiFetch("/api/provider/otp", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ step: "send", mobile }),
-      });
-      const data = await readJsonResponse(response);
-      if (!response.ok) {
-        setError(data?.error || "ارسال کد ناموفق بود.");
-        setHint(data?.hint ?? null);
-        return;
-      }
+      await store.sendOtp(mobile);
       setStep("code");
       push("success", "کد تأیید ارسال شد", "کد پیامک‌شده به شماره موبایل شما را وارد کنید.");
     } catch (sendError) {
@@ -66,26 +60,17 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
     setError(null);
     setHint(null);
     try {
-      const response = await apiFetch("/api/provider/otp", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ step: "verify", mobile, code }),
-      });
-      const data = await readJsonResponse(response);
-      if (!response.ok) {
-        setError(data?.error || "تأیید کد ناموفق بود.");
-        setHint(data?.hint ?? null);
-        return;
-      }
-      setStatus(data.status as ProviderStatus);
+      const result = await store.verifyOtp(mobile, code);
+      const nextStatus = await store.getProviderStatus();
+      setStatus(nextStatus);
+      onStatusChange?.(nextStatus);
       setStep("connected");
       setCode("");
       push(
         "success",
         "حساب برق من متصل شد",
-        `${formatNumber(data.billCount ?? 0)} قبض واقعی در حساب شما پیدا شد.`,
+        `${formatNumber(result.billCount)} قبض واقعی در حساب شما پیدا شد.`,
       );
-      router.refresh();
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "تأیید کد ناموفق بود.");
     } finally {
@@ -96,11 +81,11 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
   async function syncBills() {
     setBusy("sync");
     try {
-      const response = await apiFetch("/api/provider/status", { method: "POST" });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "همگام‌سازی ناموفق بود.");
-      setStatus(data.status as ProviderStatus);
-      push("success", "فهرست قبوض به‌روز شد", `${formatNumber(data.synced ?? 0)} قبض خوانده شد.`);
+      const synced = await store.syncAccountBills();
+      const nextStatus = await store.getProviderStatus();
+      setStatus(nextStatus);
+      onStatusChange?.(nextStatus);
+      push("success", "فهرست قبوض به‌روز شد", `${formatNumber(synced)} قبض خوانده شد.`);
     } catch (syncError) {
       push("error", "همگام‌سازی ناموفق بود", syncError instanceof Error ? syncError.message : undefined);
     } finally {
@@ -111,19 +96,12 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
   async function importBills() {
     setBusy("import");
     try {
-      const response = await apiFetch("/api/provider/import-bills", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ all: true, refresh: true }),
-      });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "افزودن قبوض ناموفق بود.");
+      const result = await store.importAccountBills({ refresh: true });
       push(
         "success",
         "قبوض واقعی به فهرست پایش اضافه شد",
-        `${formatNumber(data.added ?? 0)} قبض جدید · ${formatNumber(data.duplicates ?? 0)} از قبل موجود بود.`,
+        `${formatNumber(result.added)} قبض جدید · ${formatNumber(result.duplicates)} از قبل موجود بود.`,
       );
-      router.refresh();
     } catch (importError) {
       push("error", "افزودن قبوض ناموفق بود", importError instanceof Error ? importError.message : undefined);
     } finally {
@@ -134,14 +112,13 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
   async function logout() {
     setBusy("logout");
     try {
-      const response = await apiFetch("/api/provider/disconnect", { method: "POST" });
-      const data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error || "قطع اتصال ناموفق بود.");
-      setStatus((prev) => ({ ...prev, connected: false, bills: [], billCount: 0, mobile: "", displayName: "" }));
+      await store.clearAccount();
+      const nextStatus = await store.getProviderStatus();
+      setStatus(nextStatus);
+      onStatusChange?.(nextStatus);
       setStep("mobile");
       setMobile("");
       push("info", "اتصال حساب قطع شد", "برای استعلام واقعی دوباره وارد شوید.");
-      router.refresh();
     } catch (logoutError) {
       push("error", "قطع اتصال ناموفق بود", logoutError instanceof Error ? logoutError.message : undefined);
     } finally {
@@ -282,8 +259,8 @@ export function ProviderConnection({ initialStatus }: { initialStatus: ProviderS
                 </ul>
                 <p className="m-0 mt-2 rounded-lg bg-white/70 p-2 text-[0.72rem]">
                   بدون احراز هویت، سامانه برق من اطلاعات قبض شخصی نمی‌دهد؛ به همین دلیل نرم‌افزار تا زمانی که
-                  حساب خود را وصل نکنید هیچ عدد واقعی نشان نمی‌دهد. توکن دسترسی فقط در پایگاه‌داده سرور ذخیره
-                  می‌شود.
+                  حساب خود را وصل نکنید هیچ عدد واقعی نشان نمی‌دهد. توکن دسترسی فقط در مرورگر خودتان ذخیره
+                  می‌شود و به هیچ سروری فرستاده نمی‌شود.
                 </p>
                 <p className="m-0 mt-2 text-[0.72rem] opacity-80">
                   اگر سرور شما خارج از ایران است، آدرس این سرویس را در بخش «مشخصات سرویس» به یک واسط داخل ایران

@@ -182,18 +182,11 @@ export function SandboxGuard() {
                 <code className="num ltr">npm install</code> را اجرا کنید.
               </li>
               <li>
-                فایل <code className="num ltr">.env</code> را با آدرس پایگاه‌داده PostgreSQL تنظیم کنید (
-                <code className="num ltr">DATABASE_URL</code>).
-              </li>
-              <li>
-                <code className="num ltr">npx drizzle-kit push</code> برای ساخت جدول‌ها.
-              </li>
-              <li>
                 <code className="num ltr">npm run build</code> و سپس <code className="num ltr">npm run start</code>.
               </li>
               <li>
                 برنامه روی <code className="num ltr">http://localhost:3000</code> بالا می‌آید و داده‌ها در
-                پایگاه‌داده خودتان می‌مانند.
+                پایگاه‌داده محلی مرورگر شما می‌مانند.
               </li>
             </ol>
           </details>
