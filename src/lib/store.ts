@@ -9,6 +9,15 @@
  */
 
 import { requestJson } from "@/lib/api-client";
+import { ProviderError } from "@/lib/electricity/errors";
+import {
+  fetchBillsDirect,
+  fetchPowerBillDirect,
+  sendOtpCodeDirect,
+  verifyOtpCodeDirect,
+} from "@/lib/electricity/saapa-browser";
+import { mapSaapaBillToSnapshot } from "@/lib/electricity/saapa-shared";
+import { normalizeIdentifier } from "@/lib/format";
 import {
   deleteMeterRows,
   findMeterRowByIdentifier,
@@ -141,6 +150,8 @@ export type StoredSettings = {
   httpMethod: "POST" | "GET";
   amountUnit: "toman" | "rial";
   timeoutMs: number;
+  /** اگر سرور خارج از ایران باشد و استعلام مستقیم مرورگر یک‌بار موفق شود، فعال می‌شود */
+  preferDirect: boolean;
   updatedAt: string | null;
 };
 
@@ -164,6 +175,7 @@ export function defaultSettings(): StoredSettings {
     httpMethod: "POST",
     amountUnit: "toman",
     timeoutMs: 12000,
+    preferDirect: false,
     updatedAt: null,
   };
 }
@@ -344,7 +356,161 @@ export async function getProviderStatus(): Promise<ProviderStatus> {
 }
 
 /* ------------------------------------------------------------------ */
-/* استعلام از سرویس برق من (از راه API بی‌حالت سرور)                    */
+/* موتور fallback: سرور (خارج از ایران) ← استعلام مستقیم از مرورگر       */
+/*                                                                      */
+/* سرویس برق من درخواست سرورهای خارج از ایران را با فیلتر جغرافیایی      */
+/* مسدود می‌کند (۴۰۳ آروان‌کلاد). در این حالت همان درخواست مستقیماً از    */
+/* مرورگر کاربر (با IP ایران) تکرار می‌شود. اگر موفق شود، برای سرعت      */
+/* بیشتر در درخواست‌های بعدی «preferDirect» به‌خاطر سپرده می‌شود.          */
+/* ------------------------------------------------------------------ */
+
+type FlaggedError = Error & { geoBlocked?: boolean; corsBlocked?: boolean };
+
+type ProviderErrorData = { error?: string; geoBlocked?: boolean; corsBlocked?: boolean };
+
+function flagsOf(error: unknown): { geoBlocked?: boolean; corsBlocked?: boolean } {
+  if (error instanceof ProviderError) return { geoBlocked: error.geoBlocked, corsBlocked: error.corsBlocked };
+  const flagged = error as FlaggedError | null;
+  return { geoBlocked: Boolean(flagged?.geoBlocked), corsBlocked: Boolean(flagged?.corsBlocked) };
+}
+
+function isTransportFailure(error: unknown): boolean {
+  const flags = flagsOf(error);
+  return Boolean(flags.geoBlocked || flags.corsBlocked);
+}
+
+/** تبدیل پاسخ خطای API سرور (با پرچم) به خطای قابل تشخیص در مسیر fallback */
+function flaggedFromData(data: ProviderErrorData): FlaggedError {
+  const error = new Error(data.error ?? "درخواست ناموفق بود.") as FlaggedError;
+  error.geoBlocked = Boolean(data.geoBlocked);
+  error.corsBlocked = Boolean(data.corsBlocked);
+  return error;
+}
+
+async function rememberDirectMode(): Promise<void> {
+  try {
+    await saveStoredSettings({ preferDirect: true });
+  } catch {
+    // فقط بهینه‌سازی است؛ اگر ذخیره نشد هم رفتار درست می‌ماند
+  }
+}
+
+function combineFailures(serverError: unknown, directError: unknown): string {
+  const serverFlags = flagsOf(serverError);
+  const directFlags = flagsOf(directError);
+  const serverMessage = serverError instanceof Error && serverError.message ? serverError.message : "خطای مسیر سرور";
+  const directMessage = directError instanceof Error && directError.message ? directError.message : "خطای مسیر مرورگر";
+
+  if (directFlags.geoBlocked) {
+    return `استعلام از هر دو مسیر ناموفق بود و مرورگر شما هم از خارج از ایران به سرویس برق من وصل شده است (احتمالاً VPN روشن است). VPN را خاموش کنید و دوباره تلاش کنید. جزئیات — سرور: ${serverMessage}`;
+  }
+  if (directFlags.corsBlocked) {
+    return `استعلام از مسیر سرور ناموفق بود (${serverMessage}) و اتصال مستقیم مرورگر هم برقرار نشد (${directMessage}). اگر VPN خارج از ایران روشن است آن را خاموش کنید؛ در غیر این صورت در تنظیمات، «آدرس سرویس» یا «پروکسی خروجی» را به یک واسط داخل ایران تنظیم کنید.`;
+  }
+  return `${serverMessage} — تلاش مستقیم مرورگر هم ناموفق بود: ${directMessage}`;
+}
+
+/** استعلام مستقیم از مرورگر — همان منطق مسیر سرور (guest/live)، بدون هیچ API واسط */
+async function directLookup(
+  identifier: string,
+  identifierType: IdentifierType,
+  config: ProviderConfig,
+  account: StoredAccount | null,
+  billsCache: CachedBill[],
+): Promise<LookupResponse> {
+  const normalized = normalizeIdentifier(identifier);
+  let billIdentifier = normalized;
+  let billListItem:
+    | { bill_identifier?: string; bill_title?: string; debt?: number; is_paid?: boolean; co_code_title?: string }
+    | undefined;
+
+  if (identifierType === "meter") {
+    const cached = billsCache.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+    if (!cached) {
+      if (!account?.token) {
+        throw new Error(
+          "استعلام بدون اتصال فقط با «شناسه قبض» (۱۳ رقم) انجام می‌شود. برای شماره بدنه، شناسه قبض را از روی قبض کاغذی یا پیامک بردارید (تهران: ارسال «۳*شماره بدنه» به ۵۰۰۰۴۰۱۲۱ — سراسر کشور: ۱۵۲۱) یا در تنظیمات حساب برق من را متصل کنید.",
+        );
+      }
+      const fetched = await fetchBillsDirect(account.token, config.apiBaseUrl, config.timeoutMs);
+      const merged = [...billsCache];
+      for (const bill of fetched.bills) {
+        const id = String(bill.bill_identifier ?? "").trim();
+        if (!id || merged.some((row) => row.billIdentifier === id)) continue;
+        merged.push({
+          billIdentifier: id,
+          serialNumber: null,
+          title: bill.bill_title ?? null,
+          debtRial: Math.round(bill.debt ?? 0),
+          isPaid: Boolean(bill.is_paid),
+          companyTitle: bill.co_code_title ?? null,
+          city: null,
+          customerName: null,
+          marketType: null,
+          lastSeenAt: new Date().toISOString(),
+        });
+      }
+      await saveBillsCache(merged);
+      const found = merged.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+      if (!found) {
+        throw new Error(
+          `شماره بدنه ${normalized} در قبوض حساب برق من شما پیدا نشد. شناسه قبض همان کنتور را وارد کنید یا قبوض حساب را همگام‌سازی کنید.`,
+        );
+      }
+      billIdentifier = found.billIdentifier;
+      billListItem = {
+        bill_identifier: found.billIdentifier,
+        bill_title: found.title ?? undefined,
+        debt: found.debtRial,
+        is_paid: found.isPaid,
+        co_code_title: found.companyTitle ?? undefined,
+      };
+    } else {
+      billIdentifier = cached.billIdentifier;
+      billListItem = {
+        bill_identifier: cached.billIdentifier,
+        bill_title: cached.title ?? undefined,
+        debt: cached.debtRial,
+        is_paid: cached.isPaid,
+        co_code_title: cached.companyTitle ?? undefined,
+      };
+    }
+  } else {
+    const cached = billsCache.find((bill) => bill.billIdentifier === normalized);
+    if (cached) {
+      billListItem = {
+        bill_identifier: cached.billIdentifier,
+        bill_title: cached.title ?? undefined,
+        debt: cached.debtRial,
+        is_paid: cached.isPaid,
+        co_code_title: cached.companyTitle ?? undefined,
+      };
+    }
+  }
+
+  const powerBill = await fetchPowerBillDirect(
+    billIdentifier,
+    account?.token ?? undefined,
+    config.apiBaseUrl,
+    config.timeoutMs,
+  );
+  return {
+    snapshot: mapSaapaBillToSnapshot({
+      billIdentifier,
+      powerBill,
+      billListItem,
+      identifierType,
+      identifier: normalized,
+    }),
+    providerMode: config.providerMode,
+    existingMeterId: null,
+    identifier: normalized,
+    identifierType,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* استعلام از سرویس برق من (سرور ← در صورت فیلتر جغرافیایی مرورگر)       */
 /* ------------------------------------------------------------------ */
 
 export type LookupResponse = {
@@ -362,20 +528,49 @@ export async function quickLookup(
   const config = await resolveProviderConfig();
   const account = await getAccount();
   const billsCache = await getBillsCache();
-  const data = await requestJson<LookupResponse>({
-    path: "/api/lookup",
-    method: "POST",
-    body: {
-      identifier,
-      identifierType,
-      config,
-      token: account?.token ?? null,
-      billsCache: billsCache.slice(0, 200),
-    },
-    getFallback: `/api/lookup?identifier=${encodeURIComponent(identifier)}&type=${identifierType}`,
-  });
-  if (data?.error) throw new Error(data.error);
-  return data as LookupResponse;
+
+  const serverLookup = async (): Promise<LookupResponse> => {
+    const data = await requestJson<LookupResponse & ProviderErrorData>({
+      path: "/api/lookup",
+      method: "POST",
+      body: {
+        identifier,
+        identifierType,
+        config,
+        token: account?.token ?? null,
+        billsCache: billsCache.slice(0, 200),
+      },
+      getFallback: `/api/lookup?identifier=${encodeURIComponent(identifier)}&type=${identifierType}`,
+    });
+    if (data?.error) throw flaggedFromData(data);
+    return data as LookupResponse;
+  };
+
+  if (config.providerMode === "demo") return serverLookup();
+
+  const directLookupCall = () => directLookup(identifier, identifierType, config, account, billsCache);
+
+  if ((await getStoredSettings()).preferDirect) {
+    try {
+      return await directLookupCall();
+    } catch (directError) {
+      if (!isTransportFailure(directError)) throw directError;
+      return await serverLookup();
+    }
+  }
+
+  try {
+    return await serverLookup();
+  } catch (serverError) {
+    if (!flagsOf(serverError).geoBlocked) throw serverError;
+    try {
+      const result = await directLookupCall();
+      void rememberDirectMode();
+      return result;
+    } catch (directError) {
+      throw new Error(combineFailures(serverError, directError));
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -726,48 +921,30 @@ export async function importMeters(input: {
 
 export type OtpVerifyResult = { billCount: number; displayName: string };
 
-export async function sendOtp(mobile: string): Promise<void> {
-  const config = await resolveProviderConfig();
-  const data = await requestJson<{ ok?: boolean; error?: string; hint?: string }>({
-    path: "/api/provider/otp",
-    method: "POST",
-    body: { step: "send", mobile, config },
-  });
-  if (data?.error) throw new Error(data.error);
-}
+type SaapaBillsPayload = {
+  bill_identifier?: string;
+  bill_title?: string;
+  debt?: number;
+  is_paid?: boolean;
+  co_code_title?: string;
+}[];
 
-export async function verifyOtp(mobile: string, code: string): Promise<OtpVerifyResult> {
-  const config = await resolveProviderConfig();
-  const data = await requestJson<{
-    ok?: boolean;
-    error?: string;
-    hint?: string;
-    token?: string;
-    user?: { first_name?: string; last_name?: string; national_code?: string; mobile_number?: string };
-    bills?: {
-      bill_identifier?: string;
-      bill_title?: string;
-      debt?: number;
-      is_paid?: boolean;
-      co_code_title?: string;
-    }[];
-  }>({
-    path: "/api/provider/otp",
-    method: "POST",
-    body: { step: "verify", mobile, code, config },
-  });
-  if (data?.error) throw new Error(data.error);
-  if (!data.token) throw new Error("توکن دسترسی از سرویس دریافت نشد.");
+type SaapaUserPayload = { first_name?: string; last_name?: string; national_code?: string; mobile_number?: string };
 
+async function persistVerifiedAccount(
+  mobile: string,
+  token: string,
+  user: SaapaUserPayload | undefined,
+  bills: SaapaBillsPayload,
+): Promise<OtpVerifyResult> {
   const now = new Date();
-  const bills = Array.isArray(data.bills) ? data.bills : [];
   await saveAccount({
     mobile,
-    token: data.token,
+    token,
     tokenExpiresAt: new Date(now.getTime() + 184 * 24 * 60 * 60 * 1000).toISOString(),
-    firstName: data.user?.first_name ?? null,
-    lastName: data.user?.last_name ?? null,
-    nationalCode: data.user?.national_code ?? null,
+    firstName: user?.first_name ?? null,
+    lastName: user?.last_name ?? null,
+    nationalCode: user?.national_code ?? null,
     connectedAt: now.toISOString(),
     lastSyncAt: now.toISOString(),
   });
@@ -790,34 +967,107 @@ export async function verifyOtp(mobile: string, code: string): Promise<OtpVerify
 
   return {
     billCount: bills.length,
-    displayName: `${data.user?.first_name ?? ""} ${data.user?.last_name ?? ""}`.trim(),
+    displayName: `${user?.first_name ?? ""} ${user?.last_name ?? ""}`.trim(),
   };
 }
 
-/** همگام‌سازی فهرست قبوض حساب (توکن از مرورگر به API بی‌حالت فرستاده می‌شود) */
-export async function syncAccountBills(): Promise<number> {
-  const account = await getAccount();
-  if (!account) throw new Error("حساب برق من متصل نیست. ابتدا در تنظیمات با شماره موبایل وارد شوید.");
+export async function sendOtp(mobile: string): Promise<void> {
   const config = await resolveProviderConfig();
-  const data = await requestJson<{
-    error?: string;
-    user?: { first_name?: string; last_name?: string; national_code?: string };
-    bills?: {
-      bill_identifier?: string;
-      bill_title?: string;
-      debt?: number;
-      is_paid?: boolean;
-      co_code_title?: string;
-    }[];
-  }>({
-    path: "/api/provider/bills",
-    method: "POST",
-    body: { token: account.token, config },
-  });
-  if (data?.error) throw new Error(data.error);
 
+  const serverSend = async (): Promise<void> => {
+    const data = await requestJson<{ ok?: boolean; error?: string; hint?: string } & ProviderErrorData>({
+      path: "/api/provider/otp",
+      method: "POST",
+      body: { step: "send", mobile, config },
+    });
+    if (data?.error) throw flaggedFromData(data);
+  };
+  const directSend = () => sendOtpCodeDirect(mobile, config.apiBaseUrl, config.timeoutMs);
+
+  if (config.providerMode === "demo") return serverSend();
+
+  if ((await getStoredSettings()).preferDirect) {
+    try {
+      return await directSend();
+    } catch (directError) {
+      if (!isTransportFailure(directError)) throw directError;
+      return await serverSend();
+    }
+  }
+
+  try {
+    return await serverSend();
+  } catch (serverError) {
+    if (!flagsOf(serverError).geoBlocked) throw serverError;
+    try {
+      await directSend();
+      void rememberDirectMode();
+      return;
+    } catch (directError) {
+      throw new Error(combineFailures(serverError, directError));
+    }
+  }
+}
+
+export async function verifyOtp(mobile: string, code: string): Promise<OtpVerifyResult> {
+  const config = await resolveProviderConfig();
+
+  const serverVerify = async (): Promise<OtpVerifyResult> => {
+    const data = await requestJson<{
+      ok?: boolean;
+      error?: string;
+      hint?: string;
+      token?: string;
+      user?: SaapaUserPayload;
+      bills?: SaapaBillsPayload;
+    } & ProviderErrorData>({
+      path: "/api/provider/otp",
+      method: "POST",
+      body: { step: "verify", mobile, code, config },
+    });
+    if (data?.error) throw flaggedFromData(data);
+    if (!data?.token) throw new Error("توکن دسترسی از سرویس دریافت نشد.");
+    return persistVerifiedAccount(mobile, data.token, data.user, Array.isArray(data.bills) ? data.bills : []);
+  };
+
+  const directVerify = async (): Promise<OtpVerifyResult> => {
+    const { token } = await verifyOtpCodeDirect(mobile, code, config.apiBaseUrl, config.timeoutMs);
+    const { bills, user } = await fetchBillsDirect(token, config.apiBaseUrl, config.timeoutMs);
+    return persistVerifiedAccount(mobile, token, user, bills);
+  };
+
+  if (config.providerMode === "demo") return serverVerify();
+
+  if ((await getStoredSettings()).preferDirect) {
+    try {
+      return await directVerify();
+    } catch (directError) {
+      if (!isTransportFailure(directError)) throw directError;
+      return await serverVerify();
+    }
+  }
+
+  try {
+    return await serverVerify();
+  } catch (serverError) {
+    if (!flagsOf(serverError).geoBlocked) throw serverError;
+    try {
+      const result = await directVerify();
+      void rememberDirectMode();
+      return result;
+    } catch (directError) {
+      throw new Error(combineFailures(serverError, directError));
+    }
+  }
+}
+
+/** همگام‌سازی فهرست قبوض حساب — سرور ← در صورت فیلتر جغرافیایی مستقیم از مرورگر */
+async function persistSyncedBills(
+  bills: SaapaBillsPayload,
+  user: SaapaUserPayload | undefined,
+  account: StoredAccount,
+): Promise<number> {
   const now = new Date().toISOString();
-  const bills = Array.isArray(data.bills) ? data.bills : [];
   const cache = await getBillsCache();
   const byIdentifier = new Map(cache.map((bill) => [bill.billIdentifier, bill]));
   for (const bill of bills) {
@@ -837,16 +1087,60 @@ export async function syncAccountBills(): Promise<number> {
       lastSeenAt: now,
     });
   }
-  const merged = [...byIdentifier.values()];
-  await saveBillsCache(merged);
+  await saveBillsCache([...byIdentifier.values()]);
   await saveAccount({
     ...account,
-    firstName: data.user?.first_name ?? account.firstName,
-    lastName: data.user?.last_name ?? account.lastName,
-    nationalCode: data.user?.national_code ?? account.nationalCode,
+    firstName: user?.first_name ?? account.firstName,
+    lastName: user?.last_name ?? account.lastName,
+    nationalCode: user?.national_code ?? account.nationalCode,
     lastSyncAt: now,
   });
   return bills.length;
+}
+
+export async function syncAccountBills(): Promise<number> {
+  const account = await getAccount();
+  if (!account) throw new Error("حساب برق من متصل نیست. ابتدا در تنظیمات با شماره موبایل وارد شوید.");
+  const config = await resolveProviderConfig();
+
+  const serverSync = async (): Promise<number> => {
+    const data = await requestJson<{ error?: string; user?: SaapaUserPayload; bills?: SaapaBillsPayload } & ProviderErrorData>({
+      path: "/api/provider/bills",
+      method: "POST",
+      body: { token: account.token, config },
+    });
+    if (data?.error) throw flaggedFromData(data);
+    return persistSyncedBills(Array.isArray(data?.bills) ? data.bills : [], data?.user, account);
+  };
+
+  const directSync = async (): Promise<number> => {
+    const fetched = await fetchBillsDirect(account.token, config.apiBaseUrl, config.timeoutMs);
+    return persistSyncedBills(fetched.bills, fetched.user, account);
+  };
+
+  if (config.providerMode === "demo") return serverSync();
+
+  if ((await getStoredSettings()).preferDirect) {
+    try {
+      return await directSync();
+    } catch (directError) {
+      if (!isTransportFailure(directError)) throw directError;
+      return await serverSync();
+    }
+  }
+
+  try {
+    return await serverSync();
+  } catch (serverError) {
+    if (!flagsOf(serverError).geoBlocked) throw serverError;
+    try {
+      const result = await directSync();
+      void rememberDirectMode();
+      return result;
+    } catch (directError) {
+      throw new Error(combineFailures(serverError, directError));
+    }
+  }
 }
 
 /** افزودن قبوض واقعی حساب به فهرست پایش (ذخیره در مرورگر) */

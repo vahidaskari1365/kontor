@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { errorMessage, jsonError, readJson } from "@/lib/http";
+import { jsonError, jsonProviderError, readJson } from "@/lib/http";
 import { fetchBills, sendOtpCode, verifyOtpCode } from "@/lib/electricity/saapa";
 import type { ProviderConfig } from "@/lib/types";
 
@@ -58,13 +58,8 @@ export async function POST(request: Request) {
       message: "کد تأیید به شماره شما پیامک شد.",
     });
   } catch (error) {
-    const message = errorMessage(error);
-    return NextResponse.json(
-      {
-        error: message,
-        hint: "سرویس برق من فقط از داخل ایران در دسترس است. اگر خارج از ایران هستید، آدرس سرویس را در تنظیمات به یک واسط داخل ایران تغییر دهید.",
-      },
-      { status: 502 },
-    );
+    return jsonProviderError(error, 502, {
+      hint: "سرویس برق من فقط از داخل ایران در دسترس است. اگر سرور خارج از ایران باشد، نرم‌افزار به‌طور خودکار از مرورگر شما (IP ایران) مستقیماً استعلام می‌کند.",
+    });
   }
 }

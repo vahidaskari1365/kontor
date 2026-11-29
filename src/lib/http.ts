@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ProviderError } from "@/lib/electricity/errors";
 
 export function jsonError(message: string, status = 400) {
   return NextResponse.json({ error: message }, { status });
@@ -15,6 +16,19 @@ export function errorMessage(error: unknown): string {
     return error.message;
   }
   return "خطای نامشخصی رخ داد.";
+}
+
+/**
+ * پاسخ خطای سرویس برق من با پرچم‌های علت؛ مرورگر با دیدن geoBlocked
+ * می‌داند که باید استعلام را مستقیماً از خودش (IP ایران) تکرار کند.
+ */
+export function jsonProviderError(error: unknown, status = 502, extras: Record<string, unknown> = {}) {
+  const payload: Record<string, unknown> = { error: errorMessage(error), ...extras };
+  if (error instanceof ProviderError) {
+    if (error.geoBlocked) payload.geoBlocked = true;
+    if (error.corsBlocked) payload.corsBlocked = true;
+  }
+  return NextResponse.json(payload, { status });
 }
 
 export async function readJson<T>(request: Request): Promise<T | null> {

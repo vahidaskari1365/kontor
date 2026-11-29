@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { lookupRemote } from "@/lib/electricity/remote";
 import { validateIdentifier } from "@/lib/format";
-import { errorMessage, jsonError, readJson } from "@/lib/http";
+import { jsonError, jsonProviderError, readJson } from "@/lib/http";
 import type { CachedBill, IdentifierType, ProviderConfig } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -49,7 +49,7 @@ async function runLookup(body: LookupBody) {
       identifierType,
     });
   } catch (error) {
-    return jsonError(errorMessage(error), 502);
+    return jsonProviderError(error, 502);
   }
 }
 

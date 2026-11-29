@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { errorMessage, jsonError, readJson } from "@/lib/http";
+import { jsonError, jsonProviderError, readJson } from "@/lib/http";
 import { fetchBills } from "@/lib/electricity/saapa";
 import type { ProviderConfig } from "@/lib/types";
 
@@ -21,6 +21,6 @@ export async function POST(request: Request) {
     const { bills, user } = await fetchBills(token, base, proxy);
     return NextResponse.json({ ok: true, bills, user });
   } catch (error) {
-    return jsonError(errorMessage(error), 502);
+    return jsonProviderError(error, 502);
   }
 }
