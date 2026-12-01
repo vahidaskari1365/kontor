@@ -16,7 +16,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { ConsumptionChart } from "@/components/ConsumptionChart";
-import { BillStatusChip, SourceChip } from "@/components/ui";
+import { BillStatusChip } from "@/components/ui";
 import type { ToastKind } from "@/components/Toast";
 import {
   formatJalaliDate,
@@ -232,7 +232,6 @@ export function QuickLookup({
             </div>
             <div className="flex flex-col items-end gap-1">
               <BillStatusChip status={result.snapshot.billStatus} />
-              <SourceChip source={result.snapshot.source} />
             </div>
           </div>
 

@@ -19,7 +19,7 @@ import {
   toPersianDigits,
 } from "@/lib/format";
 import type { MeterDTO } from "@/lib/types";
-import { BillStatusChip, IdentifierTypeChip, MeterStatusChip, SourceChip } from "@/components/ui";
+import { BillStatusChip, IdentifierTypeChip, MeterStatusChip } from "@/components/ui";
 
 export function MeterTable({
   meters,
@@ -60,7 +60,6 @@ export function MeterTable({
             <th>مصرف دوره</th>
             <th>وضعیت قبض</th>
             <th>مهلت پرداخت</th>
-            <th>منبع داده</th>
             <th>آخرین استعلام</th>
             <th className="text-center">عملیات</th>
           </tr>
@@ -157,9 +156,6 @@ export function MeterTable({
                 </td>
                 <td className="num whitespace-nowrap text-[0.76rem] text-slate-600">
                   {formatJalaliDate(reading?.dueDate)}
-                </td>
-                <td>
-                  <SourceChip source={reading?.source} />
                 </td>
                 <td className="whitespace-nowrap text-[0.72rem] text-slate-500">
                   {meter.lastFetchedAt ? formatJalaliDateTime(meter.lastFetchedAt) : "—"}

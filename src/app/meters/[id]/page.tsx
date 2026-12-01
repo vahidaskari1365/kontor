@@ -21,7 +21,7 @@ import {
 import { ConsumptionChart } from "@/components/ConsumptionChart";
 import { ManualEntry } from "@/components/ManualEntry";
 import { MeterActions } from "@/components/MeterActions";
-import { BillStatusChip, IdentifierTypeChip, InfoRow, MeterStatusChip, SourceChip } from "@/components/ui";
+import { BillStatusChip, IdentifierTypeChip, InfoRow, MeterStatusChip } from "@/components/ui";
 import {
   formatJalaliDate,
   formatJalaliDateTime,
@@ -316,7 +316,6 @@ export default function MeterDetailPage() {
               <InfoRow label="وضعیت قبض" value={reading ? <BillStatusChip status={reading.billStatus} /> : "—"} />
               <InfoRow label="تاریخ صدور" value={formatJalaliDate(reading?.issueDate)} />
               <InfoRow label="مهلت پرداخت" value={formatJalaliDate(reading?.dueDate)} />
-              <InfoRow label="منبع داده" value={<SourceChip source={reading?.source} />} />
             </dl>
           </section>
         </div>
@@ -346,7 +345,6 @@ export default function MeterDetailPage() {
                   <th>بدهی (تومان)</th>
                   <th>مصرف (kWh)</th>
                   <th>وضعیت قبض</th>
-                  <th>منبع</th>
                 </tr>
               </thead>
               <tbody>
@@ -358,9 +356,6 @@ export default function MeterDetailPage() {
                     <td className="num text-slate-600">{formatNumber(item.consumptionKwh)}</td>
                     <td>
                       <BillStatusChip status={item.billStatus} />
-                    </td>
-                    <td className="text-[0.72rem] text-slate-500">
-                      {item.source === "live" ? "سرویس برق من" : "شبیه‌سازی"}
                     </td>
                   </tr>
                 ))}
