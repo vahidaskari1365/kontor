@@ -39,6 +39,13 @@ export function ProviderConnection({
   const [busy, setBusy] = useState<"send" | "verify" | "sync" | "import" | "logout" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
+
+  function progressOf() {
+    return {
+      onProgress: (done: number, total: number) => setImportProgress({ done, total }),
+    };
+  }
 
   async function sendCode() {
     setBusy("send");
@@ -75,7 +82,7 @@ export function ProviderConnection({
       // افزودن خودکار همهٔ قبض‌های شماره موبایل به فهرست کنتورها
       setBusy("import");
       try {
-        const imported = await store.importAccountBills({ refresh: true });
+        const imported = await store.importAccountBills({ refresh: true, ...progressOf() });
         push(
           "success",
           "همهٔ قبض‌ها به فهرست کنتورها نشست",
@@ -87,6 +94,8 @@ export function ProviderConnection({
           "افزودن خودکار قبوض کامل نشد",
           `${importError instanceof Error ? importError.message : "خطای نامشخص"} — با دکمهٔ «افزودن همه قبوض واقعی به پایش» می‌توانید دوباره تلاش کنید.`,
         );
+      } finally {
+        setImportProgress(null);
       }
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "تأیید کد ناموفق بود.");
@@ -107,10 +116,12 @@ export function ProviderConnection({
       let addedText = "";
       if (fresh.length) {
         try {
-          const imported = await store.importAccountBills({ refresh: true, onlyIdentifiers: fresh });
+          const imported = await store.importAccountBills({ refresh: true, onlyIdentifiers: fresh, ...progressOf() });
           addedText = ` · ${formatNumber(imported.added)} قبض جدید خودکار به فهرست پایش اضافه شد`;
         } catch {
           addedText = " · افزودن خودکار قبض‌های جدید ناموفق بود؛ دکمهٔ «افزودن همه قبوض واقعی به پایش» را بزنید";
+        } finally {
+          setImportProgress(null);
         }
       }
       const nextStatus = await store.getProviderStatus();
@@ -127,7 +138,7 @@ export function ProviderConnection({
   async function importBills() {
     setBusy("import");
     try {
-      const result = await store.importAccountBills({ refresh: true });
+      const result = await store.importAccountBills({ refresh: true, ...progressOf() });
       push(
         "success",
         "قبوض واقعی به فهرست پایش اضافه شد",
@@ -136,6 +147,7 @@ export function ProviderConnection({
     } catch (importError) {
       push("error", "افزودن قبوض ناموفق بود", importError instanceof Error ? importError.message : undefined);
     } finally {
+      setImportProgress(null);
       setBusy(null);
     }
   }
@@ -347,6 +359,30 @@ export function ProviderConnection({
                   قطع اتصال حساب
                 </button>
               </div>
+
+              {busy === "import" && importProgress && importProgress.total > 0 ? (
+                <div className="rounded-xl border border-brand-200 bg-brand-50/70 p-3">
+                  <div className="flex items-center justify-between text-[0.78rem] font-extrabold text-brand-800">
+                    <span>در حال استعلام گروهی قبض‌ها…</span>
+                    <span className="num">
+                      {formatNumber(importProgress.done)} / {formatNumber(importProgress.total)}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-brand-100">
+                    <div
+                      className="h-full rounded-full bg-brand-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.max(2, Math.round((importProgress.done / importProgress.total) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="m-0 mt-1.5 text-[0.7rem] leading-5 text-brand-700">
+                    استعلام‌ها به‌صورت گروهی و هم‌زمان (۱۲ قبض در هر موج) انجام می‌شود؛ برای فهرست‌های بزرگ مثل
+                    ۳۰۰ قبض چند دقیقه زمان می‌برد. این صفحه را باز نگه دارید؛ نتیجهٔ هر قبض به‌محض آماده‌شدن در
+                    مرورگر ذخیره می‌شود.
+                  </p>
+                </div>
+              ) : null}
 
               {status.bills.length ? (
                 <div className="table-wrap max-h-72 overflow-y-auto">

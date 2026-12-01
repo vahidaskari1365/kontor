@@ -718,7 +718,8 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
   });
 }
 
-const REFRESH_CONCURRENCY = 4;
+/* هم‌زمانی استعلام گروهی — برای فهرست‌های بزرگ (مثلاً ۳۰۰ قبض) */
+const REFRESH_CONCURRENCY = 12;
 
 /** استعلام گروهی: برای هر کنتور از API بی‌حالت استعلام می‌شود و نتیجه در مرورگر ذخیره می‌شود */
 export async function refreshMetersByIds(
@@ -1148,7 +1149,11 @@ export async function syncAccountBills(): Promise<number> {
 
 /** افزودن قبوض واقعی حساب به فهرست پایش (ذخیره در مرورگر) — با اتصال حساب، همهٔ قبض‌ها به‌صورت خودکار اضافه می‌شوند */
 export async function importAccountBills(
-  options: { refresh?: boolean; onlyIdentifiers?: string[] } = {},
+  options: {
+    refresh?: boolean;
+    onlyIdentifiers?: string[];
+    onProgress?: (done: number, total: number) => void;
+  } = {},
 ): Promise<{ added: number; duplicates: number; totalBills: number }> {
   const bills = await getBillsCache();
   if (!bills.length) throw new Error("هنوز قبضی از حساب شما خوانده نشده است. ابتدا «همگام‌سازی قبوض» را بزنید.");
@@ -1178,7 +1183,8 @@ export async function importAccountBills(
     }
   }
   if (options.refresh !== false && createdIds.length) {
-    await refreshMetersByIds(createdIds.slice(0, 40));
+    // استعلام اولیهٔ همهٔ قبض‌های تازه‌افزوده‌شده — بدون سقف تعداد (حتی ۳۰۰ قبض)
+    await refreshMetersByIds(createdIds, { onProgress: options.onProgress });
   }
   return { added, duplicates, totalBills: bills.length };
 }
