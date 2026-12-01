@@ -69,8 +69,25 @@ export function ProviderConnection({
       push(
         "success",
         "حساب برق من متصل شد",
-        `${formatNumber(result.billCount)} قبض واقعی در حساب شما پیدا شد.`,
+        `${formatNumber(result.billCount)} قبض در حساب شما پیدا شد؛ همهٔ قبض‌ها خودکار به فهرست پایش اضافه می‌شوند…`,
       );
+
+      // افزودن خودکار همهٔ قبض‌های شماره موبایل به فهرست کنتورها
+      setBusy("import");
+      try {
+        const imported = await store.importAccountBills({ refresh: true });
+        push(
+          "success",
+          "همهٔ قبض‌ها به فهرست کنتورها نشست",
+          `${formatNumber(imported.added)} قبض جدید افزوده شد${imported.duplicates ? ` · ${formatNumber(imported.duplicates)} قبض از قبل در فهرست بود` : ""} و استعلام اولیهٔ همه انجام شد.`,
+        );
+      } catch (importError) {
+        push(
+          "error",
+          "افزودن خودکار قبوض کامل نشد",
+          `${importError instanceof Error ? importError.message : "خطای نامشخص"} — با دکمهٔ «افزودن همه قبوض واقعی به پایش» می‌توانید دوباره تلاش کنید.`,
+        );
+      }
     } catch (verifyError) {
       setError(verifyError instanceof Error ? verifyError.message : "تأیید کد ناموفق بود.");
     } finally {
@@ -81,11 +98,25 @@ export function ProviderConnection({
   async function syncBills() {
     setBusy("sync");
     try {
+      const before = new Set((await store.getBillsCache()).map((bill) => bill.billIdentifier));
       const synced = await store.syncAccountBills();
+      // قبض‌های تازهرسیده به حساب هم خودکار به فهرست پایش اضافه می‌شوند
+      const fresh = (await store.getBillsCache())
+        .filter((bill) => !before.has(bill.billIdentifier))
+        .map((bill) => bill.billIdentifier);
+      let addedText = "";
+      if (fresh.length) {
+        try {
+          const imported = await store.importAccountBills({ refresh: true, onlyIdentifiers: fresh });
+          addedText = ` · ${formatNumber(imported.added)} قبض جدید خودکار به فهرست پایش اضافه شد`;
+        } catch {
+          addedText = " · افزودن خودکار قبض‌های جدید ناموفق بود؛ دکمهٔ «افزودن همه قبوض واقعی به پایش» را بزنید";
+        }
+      }
       const nextStatus = await store.getProviderStatus();
       setStatus(nextStatus);
       onStatusChange?.(nextStatus);
-      push("success", "فهرست قبوض به‌روز شد", `${formatNumber(synced)} قبض خوانده شد.`);
+      push("success", "فهرست قبوض به‌روز شد", `${formatNumber(synced)} قبض خوانده شد${addedText}.`);
     } catch (syncError) {
       push("error", "همگام‌سازی ناموفق بود", syncError instanceof Error ? syncError.message : undefined);
     } finally {

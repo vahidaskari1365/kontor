@@ -1146,18 +1146,20 @@ export async function syncAccountBills(): Promise<number> {
   }
 }
 
-/** افزودن قبوض واقعی حساب به فهرست پایش (ذخیره در مرورگر) */
+/** افزودن قبوض واقعی حساب به فهرست پایش (ذخیره در مرورگر) — با اتصال حساب، همهٔ قبض‌ها به‌صورت خودکار اضافه می‌شوند */
 export async function importAccountBills(
-  options: { refresh?: boolean } = {},
+  options: { refresh?: boolean; onlyIdentifiers?: string[] } = {},
 ): Promise<{ added: number; duplicates: number; totalBills: number }> {
   const bills = await getBillsCache();
   if (!bills.length) throw new Error("هنوز قبضی از حساب شما خوانده نشده است. ابتدا «همگام‌سازی قبوض» را بزنید.");
+  const wanted = options.onlyIdentifiers ? new Set(options.onlyIdentifiers) : null;
   const existing = await getAllMeterRows();
   const existingIdentifiers = new Set(existing.map((row) => row.identifier));
   let added = 0;
   let duplicates = 0;
   const createdIds: number[] = [];
   for (const bill of bills) {
+    if (wanted && !wanted.has(bill.billIdentifier)) continue;
     if (existingIdentifiers.has(bill.billIdentifier)) {
       duplicates += 1;
       continue;
