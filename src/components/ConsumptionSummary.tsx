@@ -1,0 +1,233 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { Download, Gauge, Loader2, TrendingDown, TrendingUp, Zap } from "lucide-react";
+import { ConsumptionChart } from "@/components/ConsumptionChart";
+import { ToastStack, useToasts } from "@/components/Toast";
+import { formatKwh, formatNumber, toPersianDigits } from "@/lib/format";
+import * as store from "@/lib/store";
+import type { ConsumptionPoint, MeterDTO } from "@/lib/types";
+
+/* نمودار و جدول فقط دوره‌های اخیر را نشان می‌دهند تا خوانا بمانند */
+const CHART_MAX_POINTS = 14;
+const TABLE_MAX_POINTS = 12;
+
+/** خلاصهٔ مصرف کنتور: آمار ماهانه، نمودار روند، جدول دوره‌به‌دوره و دریافت سابقه از برق من */
+export function ConsumptionSummary({
+  meter,
+  onUpdated,
+}: {
+  meter: MeterDTO;
+  onUpdated?: () => void;
+}) {
+  const { toasts, push, dismiss } = useToasts();
+  const [points, setPoints] = useState<ConsumptionPoint[]>(meter.reading?.history ?? []);
+  const [fetching, setFetching] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const stats = useMemo(() => {
+    const current = points.length ? points[points.length - 1] : null;
+    const previous = points.length > 1 ? points[points.length - 2] : null;
+    const total = points.reduce((sum, point) => sum + point.consumptionKwh, 0);
+    const average = points.length ? Math.round(total / points.length) : 0;
+    const peak = points.length
+      ? points.reduce(
+          (best, point) => (point.consumptionKwh > best.consumptionKwh ? point : best),
+          points[0],
+        )
+      : null;
+    const changePct =
+      current && previous && previous.consumptionKwh > 0
+        ? Math.round(((current.consumptionKwh - previous.consumptionKwh) / previous.consumptionKwh) * 100)
+        : null;
+    return { current, previous, average, peak, changePct, count: points.length };
+  }, [points]);
+
+  const chartPoints = points.slice(-CHART_MAX_POINTS);
+  const tablePoints = points.slice(-TABLE_MAX_POINTS).reverse();
+
+  const fetchHistory = async () => {
+    if (fetching) return;
+    setFetching(true);
+    setProgress(null);
+    try {
+      const result = await store.fetchConsumptionHistory(meter.id, {
+        onProgress: (done, total) => setProgress({ done, total }),
+      });
+      if (result.points.length) setPoints(result.points);
+      if (!result.fetchedBills) {
+        push(
+          "info",
+          "قبض دورهٔ قبل پیدا نشد",
+          "قبض دیگری از این اشتراک در فهرست قبوض حساب برق من نیست. حساب را متصل و قبوض را همگام‌سازی کنید تا سابقهٔ کامل‌تر در دسترس باشد.",
+        );
+      } else if (result.acceptedBills > 0) {
+        push(
+          "success",
+          "ریز مصرف به‌روز شد",
+          `${toPersianDigits(String(result.acceptedBills))} قبض دورهٔ قبل از برق من خوانده شد؛ مجموع ${toPersianDigits(String(result.points.length))} دوره در همین مرورگر ذخیره شد.`,
+        );
+        onUpdated?.();
+      } else {
+        push(
+          "info",
+          "دادهٔ تازه‌ای از برق من دریافت نشد",
+          "دسترسی به سرویس برق من برقرار نشد یا قبض‌های دوره‌های قبل پاسخ ندادند؛ سابقهٔ محلی نمایش داده می‌شود.",
+        );
+      }
+    } catch (error) {
+      push("error", "دریافت ریز مصرف ناموفق بود", error instanceof Error ? error.message : "خطای نامشخص");
+    } finally {
+      setFetching(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <section className="surface p-4 sm:p-5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="m-0 text-[0.98rem] font-extrabold text-ink-900">خلاصهٔ مصرف</h2>
+          <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
+            ریز مصرف ماهانهٔ این شناسه / کنتور بر حسب کیلووات‌ساعت
+          </p>
+        </div>
+        <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
+          <Zap className="size-3.5 text-amber-500" />
+          {formatNumber(stats.count)} دوره
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            <Zap className="size-3.5 text-sky-500" />
+            مصرف دوره جاری
+          </p>
+          <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
+            {stats.current ? formatKwh(stats.current.consumptionKwh) : "—"}
+          </p>
+          <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
+            دوره قبل: {stats.previous ? formatNumber(stats.previous.consumptionKwh) : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            <Gauge className="size-3.5 text-violet-500" />
+            میانگین مصرف ماهانه
+          </p>
+          <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
+            {stats.count ? formatKwh(stats.average) : "—"}
+          </p>
+          <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
+            بر اساس {formatNumber(stats.count)} دوره
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            <TrendingUp className="size-3.5 text-amber-500" />
+            پرمصرف‌ترین دوره
+          </p>
+          <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
+            {stats.peak ? formatKwh(stats.peak.consumptionKwh) : "—"}
+          </p>
+          <p className="m-0 mt-0.5 truncate text-[0.66rem] text-slate-400">
+            {stats.peak ? stats.peak.period : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            {stats.changePct !== null && stats.changePct < 0 ? (
+              <TrendingDown className="size-3.5 text-emerald-500" />
+            ) : (
+              <TrendingUp className="size-3.5 text-slate-400" />
+            )}
+            تغییر نسبت به دوره قبل
+          </p>
+          <p
+            className={`num m-0 mt-1 text-[1.05rem] font-extrabold ${
+              stats.changePct === null
+                ? "text-slate-400"
+                : stats.changePct > 0
+                  ? "text-rose-600"
+                  : stats.changePct < 0
+                    ? "text-emerald-600"
+                    : "text-ink-900"
+            }`}
+          >
+            {stats.changePct === null
+              ? "—"
+              : `${stats.changePct > 0 ? "+" : stats.changePct < 0 ? "−" : ""}${toPersianDigits(String(Math.abs(stats.changePct)))}٪`}
+          </p>
+          <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
+            {stats.changePct === null ? "دادهٔ دو دوره لازم است" : "مصرف این دوره در برابر دوره قبل"}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <ConsumptionChart points={chartPoints} />
+      </div>
+
+      {stats.count <= 1 ? (
+        <p className="m-0 mt-3 text-[0.7rem] leading-5 text-slate-400">
+          برای دیدن مصرف ماه‌های قبل، دکمهٔ «دریافت ریز مصرف از برق من» را بزنید (حساب برق من باید متصل باشد). از
+          این به بعد نیز با هر استعلام، سابقهٔ مصرف در همین مرورگر انباشته می‌شود.
+        </p>
+      ) : null}
+
+      {tablePoints.length ? (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[420px] border-collapse text-[0.76rem]">
+            <thead>
+              <tr className="bg-slate-50 text-slate-500">
+                <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
+                <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
+                <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قبض (تومان)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tablePoints.map((point, index) => (
+                <tr
+                  key={`${point.period}-${index}`}
+                  className={index === 0 ? "border-t border-slate-100 bg-brand-50/30" : "border-t border-slate-100"}
+                >
+                  <td className="px-2 py-1.5 text-slate-600">{point.period}</td>
+                  <td className="num px-2 py-1.5 font-semibold text-ink-900">
+                    {formatNumber(point.consumptionKwh)}
+                  </td>
+                  <td className="num px-2 py-1.5 text-slate-600">
+                    {point.amount > 0 ? formatNumber(point.amount) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2.5">
+        <p className="m-0 flex items-center gap-1.5 text-[0.72rem] leading-5 text-slate-500">
+          <Download className="size-3.5 shrink-0 text-brand-600" />
+          قبض‌های دوره‌های قبلِ همین اشتراک (۷ رقم اول شناسه قبض مشترک است) از برق من خوانده می‌شود؛ حداکثر ۱۶ قبض در
+          هر دریافت.
+        </p>
+        <button
+          type="button"
+          onClick={() => void fetchHistory()}
+          disabled={fetching}
+          className="btn btn-primary inline-flex items-center gap-1.5 disabled:opacity-60"
+        >
+          {fetching ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+          {fetching
+            ? progress
+              ? `در حال خواندن قبوض… ${formatNumber(progress.done)} / ${formatNumber(progress.total)}`
+              : "در حال خواندن قبوض…"
+            : "دریافت ریز مصرف از برق من"}
+        </button>
+      </div>
+
+      <ToastStack toasts={toasts} onDismiss={dismiss} />
+    </section>
+  );
+}

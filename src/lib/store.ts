@@ -16,8 +16,8 @@ import {
   sendOtpCodeDirect,
   verifyOtpCodeDirect,
 } from "@/lib/electricity/saapa-browser";
-import { mapSaapaBillToSnapshot } from "@/lib/electricity/saapa-shared";
-import { normalizeIdentifier } from "@/lib/format";
+import { mapSaapaBillToSnapshot, subscriptionKeyOf } from "@/lib/electricity/saapa-shared";
+import { jalaliPeriodSortKey, normalizeIdentifier } from "@/lib/format";
 import {
   deleteMeterRows,
   findMeterRowByIdentifier,
@@ -35,6 +35,7 @@ import {
 } from "@/lib/local-db";
 import type {
   CachedBill,
+  ConsumptionPoint,
   IdentifierType,
   ImportResponse,
   MeterDTO,
@@ -614,6 +615,131 @@ export async function getMeterHistory(id: number, limit = 20): Promise<ReadingDT
   return rows.map(toReadingDTO);
 }
 
+/* ------------------------------------------------------------------ */
+/* خلاصهٔ مصرف — سابقهٔ دوره‌های قبل از قبوض حساب برق من + تاریخچهٔ محلی  */
+/* ------------------------------------------------------------------ */
+
+const HISTORY_FETCH_CONCURRENCY = 4;
+const HISTORY_FETCH_CAP = 16;
+
+export type ConsumptionHistoryResult = {
+  points: ConsumptionPoint[];
+  fetchedBills: number;
+  acceptedBills: number;
+};
+
+/**
+ * ریز مصرف یک کنتور/شناسه:
+ * ۱) قبض‌های دوره‌های قبلِ همان اشتراک (۷ رقم اول شناسه قبض مشترک است) از
+ *    فهرست قبوض حساب برق من پیدا و جزئیات هرکدام از سرویس برق من خوانده می‌شود
+ *    (همان زنجیرهٔ سرور → مرورگر استعلام عادی)؛
+ * ۲) با تاریخچهٔ محلی استعلام‌های قبلی ادغام و بر اساس دورهٔ شمسی مرتب می‌شود؛
+ * ۳) نتیجه در آخرین استعلام ذخیره می‌شود تا نمودار و جدول ریز مصرف بعداً
+ *    بدون اتصال هم نمایش داده شود.
+ */
+export async function fetchConsumptionHistory(
+  meterId: number,
+  options: { onProgress?: (done: number, total: number) => void } = {},
+): Promise<ConsumptionHistoryResult> {
+  const dto = await getMeterById(meterId);
+  const reading = dto?.reading ?? null;
+  const billId = (reading?.billId ?? "").trim();
+  if (!/^\d{8,}$/.test(billId)) {
+    throw new Error("برای دریافت ریز مصرف ابتدا یک استعلام موفق برای این کنتور انجام دهید (شناسه قبض لازم است).");
+  }
+  const meterNumber = (reading?.meterNumber ?? "").trim();
+  const subscriptionKey = subscriptionKeyOf(billId);
+
+  /* یافتن قبض‌های دوره‌های قبل همان اشتراک در کش قبوض حساب */
+  const cache = await getBillsCache();
+  const seen = new Set<string>([billId]);
+  const candidates: CachedBill[] = [];
+  for (const bill of cache) {
+    if (subscriptionKeyOf(bill.billIdentifier) !== subscriptionKey) continue;
+    if (bill.serialNumber && meterNumber && bill.serialNumber !== meterNumber) continue;
+    if (seen.has(bill.billIdentifier)) continue;
+    seen.add(bill.billIdentifier);
+    candidates.push(bill);
+  }
+  /* قبض‌های پرداخت‌شده (دوره‌های قبل) اولویت دارند */
+  candidates.sort((a, b) => Number(b.isPaid) - Number(a.isPaid));
+  const targets = candidates.slice(0, HISTORY_FETCH_CAP);
+
+  const updatedCache = cache.slice();
+  const remotePoints: ConsumptionPoint[] = [];
+  let acceptedBills = 0;
+
+  const accept = (candidateId: string, snapshot: import("@/lib/types").MeterSnapshot): void => {
+    const serial = (snapshot.meterNumber ?? "").trim();
+    const index = updatedCache.findIndex((bill) => bill.billIdentifier === candidateId);
+    if (meterNumber && serial && serial !== meterNumber) {
+      /* این قبض متعلق به اشتراک دیگری است — دیگر برای این کنتور پرسیده نشود */
+      if (index >= 0) updatedCache[index] = { ...updatedCache[index], serialNumber: serial };
+      return;
+    }
+    if (index >= 0) {
+      updatedCache[index] = { ...updatedCache[index], serialNumber: serial || meterNumber || null };
+    }
+    const consumption = Math.max(0, Math.round(snapshot.consumptionKwh ?? 0));
+    if (consumption <= 0) return;
+    const rawGross = Number(snapshot.raw?.gross_amount_rial ?? 0);
+    acceptedBills += 1;
+    remotePoints.push({
+      period: snapshot.periodLabel || "دوره جاری",
+      consumptionKwh: consumption,
+      amount: rawGross > 0 ? Math.round(rawGross / 10) : Math.max(0, Math.round(snapshot.paidAmount ?? 0)),
+    });
+  };
+
+  let done = 0;
+  for (let i = 0; i < targets.length; i += HISTORY_FETCH_CONCURRENCY) {
+    const wave = targets.slice(i, i + HISTORY_FETCH_CONCURRENCY);
+    await Promise.all(
+      wave.map(async (bill) => {
+        try {
+          const lookup = await quickLookup(bill.billIdentifier, "bill");
+          accept(bill.billIdentifier, lookup.snapshot);
+        } catch {
+          /* قبض‌های ناموفق نادیده گرفته می‌شوند */
+        }
+      }),
+    );
+    done += wave.length;
+    options.onProgress?.(done, targets.length);
+  }
+
+  await saveBillsCache(updatedCache);
+
+  /* ادغام با تاریخچهٔ محلی — دادهٔ برق من برای دورهٔ تکراری معتبرتر است */
+  const localRows = await getMeterHistory(meterId, 40);
+  const merged = new Map<string, ConsumptionPoint>();
+  for (const point of remotePoints) {
+    merged.set(jalaliPeriodSortKey(point.period), point);
+  }
+  for (const row of localRows) {
+    const consumption = Math.max(0, Math.round(row.consumptionKwh ?? 0));
+    if (!row.periodLabel || consumption <= 0) continue;
+    const sortKey = jalaliPeriodSortKey(row.periodLabel);
+    if (merged.has(sortKey)) continue;
+    merged.set(sortKey, { period: row.periodLabel, consumptionKwh: consumption, amount: 0 });
+  }
+  const points = [...merged.values()].sort((a, b) => {
+    const keyA = jalaliPeriodSortKey(a.period);
+    const keyB = jalaliPeriodSortKey(b.period);
+    if (keyA < keyB) return -1;
+    if (keyA > keyB) return 1;
+    return 0;
+  });
+
+  /* ذخیرهٔ ریز مصرف در آخرین استعلام برای نمایش آفلاین بعدی */
+  const latest = await getLatestReadingRow(meterId);
+  if (latest && points.length) {
+    await putReadingRow({ ...latest, history: points });
+  }
+
+  return { points, fetchedBills: targets.length, acceptedBills };
+}
+
 export type UpsertMeterInput = {
   identifier: string;
   identifierType?: IdentifierType;
@@ -679,6 +805,8 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
   const row = await getMeterRow(meterId);
   if (!row) return;
   const now = new Date().toISOString();
+  /* سابقهٔ ریز مصرف ذخیره‌شده هنگام استعلام مجدد پاک نمی‌شود */
+  const previousReading = await getLatestReadingRow(meterId);
   const reading: Omit<ReadingRow, "id"> = {
     meterId,
     meterNumber: snapshot.meterNumber || null,
@@ -704,7 +832,10 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
     dueDate: snapshot.dueDate || null,
     lastReadingAt: snapshot.lastReadingAt || null,
     lastPaymentAt: snapshot.lastPaymentAt ?? null,
-    history: Array.isArray(snapshot.history) ? snapshot.history : [],
+    history:
+      Array.isArray(snapshot.history) && snapshot.history.length
+        ? snapshot.history
+        : (previousReading?.history ?? []),
     source: snapshot.source,
     fetchedAt: now,
   };

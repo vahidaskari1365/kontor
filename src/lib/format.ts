@@ -230,6 +230,29 @@ export function jalaliMonthKey(date: Date): string {
   return `${jy}-${String(jm).padStart(2, "0")}`;
 }
 
+/** کلید مرتب‌سازی زمانی برای برچسب دورهٔ شمسی مثل «مهر ۱۴۰۴» یا «۱۴۰۴/۰۷» */
+export function jalaliPeriodSortKey(period: string | null | undefined): string {
+  if (!period) return "9999-99";
+  const normalized = toEnglishDigits(period).trim();
+  const yearMatch = normalized.match(/(1[2345]\d{2})/);
+  const year = yearMatch ? Number(yearMatch[1]) : null;
+  let month = 0;
+  for (let i = 0; i < JALALI_MONTHS.length; i += 1) {
+    if (normalized.includes(JALALI_MONTHS[i])) {
+      month = i + 1;
+      break;
+    }
+  }
+  if (!month && year) {
+    const slash = normalized.match(/1[2345]\d{2}[\/\-.](\d{1,2})/);
+    if (slash) month = Number(slash[1]);
+  }
+  if (year && month) return `${year}-${String(month).padStart(2, "0")}`;
+  if (year) return `${year}-98`;
+  /* دوره‌های بدون تاریخ قابل تشخیص (مثل «دوره جاری») در انتها = جدیدترین موقعیت */
+  return "9999-99";
+}
+
 export function todayIso(): string {
   return new Date().toISOString();
 }

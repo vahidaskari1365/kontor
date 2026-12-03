@@ -16,9 +16,8 @@ import {
   UserRound,
   Wallet,
   Waypoints,
-  Zap,
 } from "lucide-react";
-import { ConsumptionChart } from "@/components/ConsumptionChart";
+import { ConsumptionSummary } from "@/components/ConsumptionSummary";
 import { ManualEntry } from "@/components/ManualEntry";
 import { MeterActions } from "@/components/MeterActions";
 import { BillStatusChip, IdentifierTypeChip, InfoRow, MeterStatusChip } from "@/components/ui";
@@ -227,45 +226,7 @@ export default function MeterDetailPage() {
       </section>
 
       <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
-        <section className="surface p-4 sm:p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="m-0 text-[0.98rem] font-extrabold text-ink-900">روند مصرف ۶ دوره اخیر</h2>
-              <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
-                میزان مصرف هر دوره بر حسب کیلووات‌ساعت از سامانه برق من
-              </p>
-            </div>
-            <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
-              <Zap className="size-3.5 text-amber-500" />
-              {reading?.periodLabel ?? "بدون دوره"}
-            </span>
-          </div>
-          <ConsumptionChart points={reading?.history ?? []} />
-          {reading && reading.history.length ? (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[420px] border-collapse text-[0.76rem]">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-500">
-                    <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
-                    <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
-                    <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ (تومان)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...reading.history].reverse().map((point, index) => (
-                    <tr key={`${point.period}-${index}`} className="border-t border-slate-100">
-                      <td className="px-2 py-1.5 text-slate-600">{point.period}</td>
-                      <td className="num px-2 py-1.5 font-semibold text-ink-900">
-                        {formatNumber(point.consumptionKwh)}
-                      </td>
-                      <td className="num px-2 py-1.5 text-slate-600">{formatNumber(point.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </section>
+        <ConsumptionSummary meter={meter} onUpdated={() => void reload()} />
 
         <div className="space-y-4">
           <section className="surface p-4 sm:p-5">

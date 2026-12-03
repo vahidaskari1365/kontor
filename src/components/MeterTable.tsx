@@ -82,9 +82,13 @@ export function MeterTable({
                 <td>
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[0.84rem] font-bold text-ink-900">
+                      <Link
+                        href={`/meters/${meter.id}`}
+                        title="مشاهدهٔ ریز مصرف و جزئیات کنتور"
+                        className="text-[0.84rem] font-bold text-ink-900 transition hover:text-brand-700 hover:underline"
+                      >
                         {meter.label || reading?.customerName || "کنتور بدون برچسب"}
-                      </span>
+                      </Link>
                       {meter.groupName ? (
                         <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
                           {meter.groupName}
@@ -92,9 +96,13 @@ export function MeterTable({
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[0.7rem] text-slate-500">
-                      <span className="num ltr rounded-md bg-slate-100 px-1.5 py-0.5 font-semibold text-ink-700">
+                      <Link
+                        href={`/meters/${meter.id}`}
+                        title="مشاهدهٔ ریز مصرف"
+                        className="num ltr rounded-md bg-slate-100 px-1.5 py-0.5 font-semibold text-ink-700 transition hover:bg-brand-100 hover:text-brand-800"
+                      >
                         {toPersianDigits(meter.identifier)}
-                      </span>
+                      </Link>
                       {reading?.customerName && meter.label ? <span>{reading.customerName}</span> : null}
                       {reading?.city ? <span className="text-slate-400">{reading.city}</span> : null}
                     </div>
@@ -129,7 +137,11 @@ export function MeterTable({
                 </td>
                 <td>
                   {reading ? (
-                    <div className="flex flex-col">
+                    <Link
+                      href={`/meters/${meter.id}`}
+                      title="مشاهدهٔ ریز مصرف ماهانه"
+                      className="flex flex-col transition hover:opacity-75"
+                    >
                       <span className="num flex items-center gap-1 text-[0.84rem] font-bold text-ink-900">
                         <Gauge className="size-3.5 text-sky-500" />
                         {formatKwh(reading.consumptionKwh)}
@@ -137,7 +149,7 @@ export function MeterTable({
                       <span className="num text-[0.66rem] text-slate-400">
                         دوره قبل: {formatNumber(reading.previousConsumptionKwh)}
                       </span>
-                    </div>
+                    </Link>
                   ) : (
                     <span className="text-[0.75rem] text-slate-400">—</span>
                   )}

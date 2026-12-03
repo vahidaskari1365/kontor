@@ -259,3 +259,13 @@ export function assertBillIdentifier(value: string): string {
   if (!id) throw new Error("شناسه قبض نامعتبر است.");
   return id;
 }
+
+/**
+ * کلید اشتراکِ شناسه قبض — ۷ رقم اول شناسهٔ ۱۳ رقمی (کد اشتراک + رقم کنترل).
+ * برای همهٔ قبض‌های دوره‌های مختلف یک اشتراک یکسان است؛ مبنای یافتن
+ * قبض‌های قبلی همان کنتور در فهرست قبوض حساب برق من.
+ */
+export function subscriptionKeyOf(billIdentifier: string): string {
+  const digits = normalizeIdentifier(billIdentifier);
+  return digits.length >= 7 ? digits.slice(0, 7) : digits;
+}
