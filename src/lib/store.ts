@@ -998,6 +998,7 @@ export async function refreshMetersByIds(
 
   const runOne = async (index: number, phase: RefreshPhase): Promise<void> => {
     const meter = targets[index];
+    if (!meter) return; /* محافظ اضافی — نباید رخ دهد */
     const retried = phase === "retry";
     try {
       const lookup = await quickLookup(
@@ -1022,21 +1023,26 @@ export async function refreshMetersByIds(
       paceDelayMs = Math.max(0, paceDelayMs - PACE_DECAY_MS);
     } catch (error) {
       const message = error instanceof Error ? error.message : "خطای نامشخص در استعلام";
-      const row = await getMeterRow(meter.id);
-      if (row) {
-        await putMeterRow({
-          ...row,
-          status: "error",
-          lastError: message.slice(0, 500),
-          lastFetchedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-      }
       results[index] = { id: meter.id, identifier: meter.identifier, ok: false, error: message, retried };
       consecutiveFailures += 1;
       /* موج خطای پیاپی = فشار بیش از حد روی سرویس یا قطعی شبکه — بار را موقتاً کم می‌کنیم */
       if (consecutiveFailures >= PACE_TRIGGER_FAILURES) {
         paceDelayMs = Math.min(PACE_MAX_MS, paceDelayMs > 0 ? paceDelayMs * 2 : PACE_START_MS);
+      }
+      /* ثبت وضعیت خطا روی کنتور — هر خطای پایگاه‌داده این‌جا نباید کل گروه را بشکند */
+      try {
+        const row = await getMeterRow(meter.id);
+        if (row) {
+          await putMeterRow({
+            ...row,
+            status: "error",
+            lastError: message.slice(0, 500),
+            lastFetchedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      } catch {
+        /* نتیجهٔ همین مورد از قبل در results ثبت شده است */
       }
     } finally {
       done += 1;
@@ -1044,14 +1050,17 @@ export async function refreshMetersByIds(
     }
   };
 
-  /* دورهٔ اصلی — هم‌زمانی کامل */
+  /* دورهٔ اصلی — هم‌زمانی کامل
+     نکته: شاخص باید «هم‌زمان» (بدون await بین شرط و رزرو) گرفته شود؛ اگر بعد از
+     مکث خوانده شود، کارگرهای دیگر شاخص را جلو برده‌اند و یکی از کارگرها در انتهای
+     صف به شاخص ناموجود می‌رسد و کل استعلام گروهی می‌شکند (باگ مقیاس ۳۰۰ قبض). */
   const workers = Array.from(
     { length: Math.min(REFRESH_CONCURRENCY, targets.length) },
     async () => {
       while (cursor < targets.length) {
-        await sleep(paceDelayMs > 0 ? paceDelayMs * (0.5 + Math.random()) : Math.random() * DISPATCH_JITTER_MS);
         const index = cursor;
-        cursor += 1;
+        cursor += 1; /* رزرو فوری، پیش از هر await */
+        await sleep(paceDelayMs > 0 ? paceDelayMs * (0.5 + Math.random()) : Math.random() * DISPATCH_JITTER_MS);
         await runOne(index, "lookup");
       }
     },
@@ -1071,9 +1080,9 @@ export async function refreshMetersByIds(
       { length: Math.min(RETRY_CONCURRENCY, retryIndexes.length) },
       async () => {
         while (retryCursor < retryIndexes.length) {
-          await sleep(RETRY_BASE_DELAY_MS * (0.5 + Math.random()) + paceDelayMs);
           const index = retryIndexes[retryCursor];
-          retryCursor += 1;
+          retryCursor += 1; /* رزرو فوری، پیش از هر await */
+          await sleep(RETRY_BASE_DELAY_MS * (0.5 + Math.random()) + paceDelayMs);
           await runOne(index, "retry");
         }
       },

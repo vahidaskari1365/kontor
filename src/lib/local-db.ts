@@ -106,7 +106,6 @@ function openDb(): Promise<IDBDatabase> {
 function tx<T>(
   stores: string | string[],
   mode: IDBTransactionMode,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   run: (stores: { [name: string]: IDBObjectStore }) => IDBRequest<any> | IDBRequest<any>[] | void,
 ): Promise<T> {
   return openDb().then(

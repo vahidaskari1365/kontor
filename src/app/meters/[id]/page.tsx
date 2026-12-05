@@ -52,7 +52,14 @@ export default function MeterDetailPage() {
   }, [meterId, valid]);
 
   useEffect(() => {
-    void reload();
+    /* فراخوانی در microtask — setState درون callback انجام می‌شود نه مستقیم در بدنهٔ افکت */
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void reload();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [reload]);
 
   if (!valid) {

@@ -116,7 +116,14 @@ export function Dashboard() {
   }, [push]);
 
   useEffect(() => {
-    void loadMeters();
+    /* فراخوانی در microtask — setState درون callback انجام می‌شود نه مستقیم در بدنهٔ افکت */
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadMeters();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadMeters]);
 
   const filtered = useMemo(() => {
