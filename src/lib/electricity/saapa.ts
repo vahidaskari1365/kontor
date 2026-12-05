@@ -50,7 +50,7 @@ async function directAttempt(
     headers: options.headers,
     body: options.body,
     proxyUrl,
-    timeoutMs: 20000,
+    timeoutMs: 12000,
   });
   return { status: response.status, text: await response.text(), via: proxyUrl ? "پروکسی تنظیم‌شده" : "مستقیم" };
 }

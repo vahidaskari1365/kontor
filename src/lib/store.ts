@@ -452,6 +452,10 @@ async function directLookup(
         });
       }
       await saveBillsCache(merged);
+      /* کش بالارفته در همان آرایهٔ به‌اشتراک‌گذاشته‌شده به‌روزرسانی می‌شود
+         تا استعلام‌های بعدیِ همان گروه دوباره فهرست قبض را نخوانند */
+      billsCache.length = 0;
+      billsCache.push(...merged);
       const found = merged.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
       if (!found) {
         throw new Error(
@@ -525,13 +529,22 @@ export type LookupResponse = {
   notice?: string | null;
 };
 
+/** کانتکست اختیاری استعلام — در استعلام گروهی یک‌بار بالاکشیده می‌شود تا از خواندن تکراری IndexedDB پرهیز شود */
+export type QuickLookupContext = {
+  config?: ProviderConfig;
+  account?: StoredAccount | null;
+  billsCache?: CachedBill[];
+};
+
 export async function quickLookup(
   identifier: string,
   identifierType: IdentifierType,
+  context?: QuickLookupContext,
 ): Promise<LookupResponse> {
-  const config = await resolveProviderConfig();
-  const account = await getAccount();
-  const billsCache = await getBillsCache();
+  const config = context?.config ?? (await resolveProviderConfig());
+  const account = context && context.account !== undefined ? context.account : await getAccount();
+  const billsCache = context?.billsCache ?? (await getBillsCache());
+  const preferDirect = (await getStoredSettings()).preferDirect;
 
   const serverLookup = async (): Promise<LookupResponse> => {
     const data = await requestJson<LookupResponse & ProviderErrorData>({
@@ -542,7 +555,8 @@ export async function quickLookup(
         identifierType,
         config,
         token: account?.token ?? null,
-        billsCache: billsCache.slice(0, 200),
+        /* کش قبض فقط برای نگاشت شمارهٔ بدنه لازم است؛ برای شناسهٔ قبض خالی فرستاده می‌شود (سرعت بیشتر) */
+        billsCache: identifierType === "meter" ? billsCache.slice(0, 200) : [],
       },
       getFallback: `/api/lookup?identifier=${encodeURIComponent(identifier)}&type=${identifierType}`,
     });
@@ -554,7 +568,7 @@ export async function quickLookup(
 
   const directLookupCall = () => directLookup(identifier, identifierType, config, account, billsCache);
 
-  if ((await getStoredSettings()).preferDirect) {
+  if (preferDirect) {
     try {
       return await directLookupCall();
     } catch (directError) {
@@ -563,17 +577,21 @@ export async function quickLookup(
     }
   }
 
+  /* مسیر سریع هنوز یاد گرفته نشده — هر دو مسیر هم‌زمان می‌روند و سریع‌ترین پاسخ برنده است.
+     اگر مسیر مستقیم برنده شود، برای استعلام‌های بعدی به‌خاطر سپرده می‌شود تا دیگر منتظر
+     زنجیرهٔ کند سرور (تلاش مستقیم + استخر رله) نمانیم. */
+  const taggedServer = serverLookup().then((result) => ({ result, via: "server" as const }));
+  const taggedDirect = directLookupCall().then((result) => ({ result, via: "direct" as const }));
   try {
-    return await serverLookup();
-  } catch (serverError) {
-    if (!flagsOf(serverError).geoBlocked) throw serverError;
-    try {
-      const result = await directLookupCall();
-      void rememberDirectMode();
-      return result;
-    } catch (directError) {
+    const winner = await Promise.any([taggedServer, taggedDirect]);
+    if (winner.via === "direct") void rememberDirectMode();
+    return winner.result;
+  } catch (error) {
+    if (error instanceof AggregateError) {
+      const [serverError, directError] = error.errors as unknown[];
       throw new Error(combineFailures(serverError, directError));
     }
+    throw error;
   }
 }
 
@@ -849,8 +867,8 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
   });
 }
 
-/* هم‌زمانی استعلام گروهی — برای فهرست‌های بزرگ (مثلاً ۳۰۰ قبض) */
-const REFRESH_CONCURRENCY = 12;
+/* هم‌زمانی استعلام گروهی — استخر کارگرِ همیشه‌پُر؛ بدون انتظارِ موجی برای کندترین استعلام */
+const REFRESH_CONCURRENCY = 16;
 
 /** استعلام گروهی: برای هر کنتور از API بی‌حالت استعلام می‌شود و نتیجه در مرورگر ذخیره می‌شود */
 export async function refreshMetersByIds(
@@ -859,40 +877,60 @@ export async function refreshMetersByIds(
 ): Promise<RefreshItemResult[]> {
   const all = await getAllMeterRows();
   const targets = ids.length ? all.filter((row) => ids.includes(row.id)) : all;
-  const results: RefreshItemResult[] = [];
+  if (!targets.length) return [];
+
+  /* پیکربندی، حساب و کش قبض یک‌بار برای کل گروه خوانده می‌شود — نه برای هر قبض */
+  const context: QuickLookupContext = {
+    config: await resolveProviderConfig(),
+    account: await getAccount(),
+    billsCache: await getBillsCache(),
+  };
+
+  const results: (RefreshItemResult | undefined)[] = new Array(targets.length);
   let done = 0;
+  let cursor = 0;
 
-  for (let i = 0; i < targets.length; i += REFRESH_CONCURRENCY) {
-    const chunk = targets.slice(i, i + REFRESH_CONCURRENCY);
-    const chunkResults = await Promise.all(
-      chunk.map(async (meter): Promise<RefreshItemResult> => {
-        try {
-          const lookup = await quickLookup(meter.identifier, meter.identifierType === "bill" ? "bill" : "meter");
-          await saveSnapshot(meter.id, lookup.snapshot);
-          return { id: meter.id, identifier: meter.identifier, ok: true };
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "خطای نامشخص در استعلام";
-          const row = await getMeterRow(meter.id);
-          if (row) {
-            await putMeterRow({
-              ...row,
-              status: "error",
-              lastError: message.slice(0, 500),
-              lastFetchedAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
-          }
-          return { id: meter.id, identifier: meter.identifier, ok: false, error: message };
-        } finally {
-          done += 1;
-          options.onProgress?.(done, targets.length);
-        }
-      }),
-    );
-    results.push(...chunkResults);
-  }
+  const runOne = async (index: number): Promise<void> => {
+    const meter = targets[index];
+    try {
+      const lookup = await quickLookup(
+        meter.identifier,
+        meter.identifierType === "bill" ? "bill" : "meter",
+        context,
+      );
+      await saveSnapshot(meter.id, lookup.snapshot);
+      results[index] = { id: meter.id, identifier: meter.identifier, ok: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "خطای نامشخص در استعلام";
+      const row = await getMeterRow(meter.id);
+      if (row) {
+        await putMeterRow({
+          ...row,
+          status: "error",
+          lastError: message.slice(0, 500),
+          lastFetchedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      results[index] = { id: meter.id, identifier: meter.identifier, ok: false, error: message };
+    } finally {
+      done += 1;
+      options.onProgress?.(done, targets.length);
+    }
+  };
 
-  return results;
+  const workers = Array.from(
+    { length: Math.min(REFRESH_CONCURRENCY, targets.length) },
+    async () => {
+      while (cursor < targets.length) {
+        const index = cursor;
+        cursor += 1;
+        await runOne(index);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results.filter((result): result is RefreshItemResult => Boolean(result));
 }
 
 export type AddMeterResult = { meter: MeterDTO; warning?: string };
