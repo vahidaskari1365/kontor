@@ -45,6 +45,7 @@ import type {
   ProviderStatus,
   ReadingDTO,
   RefreshItemResult,
+  RefreshPhase,
   SettingsDTO,
 } from "@/lib/types";
 
@@ -388,13 +389,19 @@ function flaggedFromData(data: ProviderErrorData): FlaggedError {
   return error;
 }
 
-async function rememberDirectMode(): Promise<void> {
+async function rememberDirectMode(context?: QuickLookupContext): Promise<void> {
+  /* در استعلام گروهی وضعیت در حافظهٔ مشترک همان گروه به‌روز می‌شود تا بقیهٔ
+     استعلام‌ها بی‌درنگ از مسیر سریع بروند و منتظر نوشتن در IndexedDB نمانند */
+  if (context) context.preferDirect = true;
   try {
     await saveStoredSettings({ preferDirect: true });
   } catch {
     // فقط بهینه‌سازی است؛ اگر ذخیره نشد هم رفتار درست می‌ماند
   }
 }
+
+/** مکث بین ارسال درخواست‌ها — برای کنترل بار روی سرویس در استعلام گروهی بزرگ */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 function combineFailures(serverError: unknown, directError: unknown): string {
   const serverFlags = flagsOf(serverError);
@@ -418,6 +425,7 @@ async function directLookup(
   config: ProviderConfig,
   account: StoredAccount | null,
   billsCache: CachedBill[],
+  context?: QuickLookupContext,
 ): Promise<LookupResponse> {
   const normalized = normalizeIdentifier(identifier);
   let billIdentifier = normalized;
@@ -426,37 +434,48 @@ async function directLookup(
     | undefined;
 
   if (identifierType === "meter") {
-    const cached = billsCache.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+    let cached = billsCache.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+    if (!cached && context?.billsRefresh) {
+      /* یک همگام‌سازی فهرست قبض در جریان است — به‌جای تکرار سنگین، صبر و دوباره جستجو */
+      await context.billsRefresh.catch(() => undefined);
+      cached = billsCache.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+    }
     if (!cached) {
       if (!account?.token) {
         throw new Error(
           "استعلام بدون اتصال فقط با «شناسه قبض» (۱۳ رقم) انجام می‌شود. برای شماره بدنه، شناسه قبض را از روی قبض کاغذی یا پیامک بردارید (تهران: ارسال «۳*شماره بدنه» به ۵۰۰۰۴۰۱۲۱ — سراسر کشور: ۱۵۲۱) یا در تنظیمات حساب برق من را متصل کنید.",
         );
       }
-      const fetched = await fetchBillsDirect(account.token, config.apiBaseUrl, config.timeoutMs);
-      const merged = [...billsCache];
-      for (const bill of fetched.bills) {
-        const id = String(bill.bill_identifier ?? "").trim();
-        if (!id || merged.some((row) => row.billIdentifier === id)) continue;
-        merged.push({
-          billIdentifier: id,
-          serialNumber: null,
-          title: bill.bill_title ?? null,
-          debtRial: Math.round(bill.debt ?? 0),
-          isPaid: Boolean(bill.is_paid),
-          companyTitle: bill.co_code_title ?? null,
-          city: null,
-          customerName: null,
-          marketType: null,
-          lastSeenAt: new Date().toISOString(),
-        });
-      }
-      await saveBillsCache(merged);
-      /* کش بالارفته در همان آرایهٔ به‌اشتراک‌گذاشته‌شده به‌روزرسانی می‌شود
-         تا استعلام‌های بعدیِ همان گروه دوباره فهرست قبض را نخوانند */
-      billsCache.length = 0;
-      billsCache.push(...merged);
-      const found = merged.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
+      /* در استعلام گروهی همهٔ استعلام‌های هم‌زمان از یک همگام‌سازی مشترک استفاده
+         می‌کنند — برای ۳۰۰ کنتور شماره‌بدنه‌ای فقط یک بار فهرست قبض خوانده می‌شود */
+      const refresh = (async (): Promise<void> => {
+        const fetched = await fetchBillsDirect(account.token, config.apiBaseUrl, config.timeoutMs);
+        const merged = [...billsCache];
+        for (const bill of fetched.bills) {
+          const id = String(bill.bill_identifier ?? "").trim();
+          if (!id || merged.some((row) => row.billIdentifier === id)) continue;
+          merged.push({
+            billIdentifier: id,
+            serialNumber: null,
+            title: bill.bill_title ?? null,
+            debtRial: Math.round(bill.debt ?? 0),
+            isPaid: Boolean(bill.is_paid),
+            companyTitle: bill.co_code_title ?? null,
+            city: null,
+            customerName: null,
+            marketType: null,
+            lastSeenAt: new Date().toISOString(),
+          });
+        }
+        await saveBillsCache(merged);
+        /* کش بالارفته در همان آرایهٔ به‌اشتراک‌گذاشته‌شده به‌روزرسانی می‌شود
+           تا استعلام‌های بعدیِ همان گروه دوباره فهرست قبض را نخوانند */
+        billsCache.length = 0;
+        billsCache.push(...merged);
+      })();
+      if (context) context.billsRefresh = refresh;
+      await refresh;
+      const found = billsCache.find((bill) => bill.serialNumber && bill.serialNumber === normalized);
       if (!found) {
         throw new Error(
           `شماره بدنه ${normalized} در قبوض حساب برق من شما پیدا نشد. شناسه قبض همان کنتور را وارد کنید یا قبوض حساب را همگام‌سازی کنید.`,
@@ -534,7 +553,16 @@ export type QuickLookupContext = {
   config?: ProviderConfig;
   account?: StoredAccount | null;
   billsCache?: CachedBill[];
+  /** «مسیر مستقیم به‌خاطر سپرده‌شده» — با نخستین موفقیت مسیر مستقیم فعال می‌شود تا
+      بقیهٔ استعلام‌های همان گروه منتظر زنجیرهٔ کند مسیر سرور نمانند */
+  preferDirect?: boolean;
+  /** همگام‌سازی مشترک فهرست قبض — استعلام‌های هم‌زمانِ شماره بدنه از یک Promise استفاده می‌کنند */
+  billsRefresh?: Promise<void>;
 };
+
+/** اگر در مسابقهٔ دو مسیر، سرور با دادهٔ جزئی (پیشخوان) زودتر جواب داد،
+ *  تا این مدت فرصت می‌دهیم پاسخ کامل مسیر مستقیم برسد — دادهٔ جزئی بدهی و مهلت پرداخت ندارد */
+const GRACE_FOR_FULL_RESULT_MS = 3000;
 
 export async function quickLookup(
   identifier: string,
@@ -544,7 +572,8 @@ export async function quickLookup(
   const config = context?.config ?? (await resolveProviderConfig());
   const account = context && context.account !== undefined ? context.account : await getAccount();
   const billsCache = context?.billsCache ?? (await getBillsCache());
-  const preferDirect = (await getStoredSettings()).preferDirect;
+  const preferDirect = context?.preferDirect ?? (await getStoredSettings()).preferDirect;
+  const normalized = normalizeIdentifier(identifier);
 
   const serverLookup = async (): Promise<LookupResponse> => {
     const data = await requestJson<LookupResponse & ProviderErrorData>({
@@ -555,8 +584,12 @@ export async function quickLookup(
         identifierType,
         config,
         token: account?.token ?? null,
-        /* کش قبض فقط برای نگاشت شمارهٔ بدنه لازم است؛ برای شناسهٔ قبض خالی فرستاده می‌شود (سرعت بیشتر) */
-        billsCache: identifierType === "meter" ? billsCache.slice(0, 200) : [],
+        /* برای شماره بدنه فقط قبض‌هایی که همان شمارهٔ بدنه را دارند فرستاده می‌شود —
+           مستقل از اندازهٔ کش (۳۰۰ قبض و بیشتر)؛ سبک و بدون سقف */
+        billsCache:
+          identifierType === "meter"
+            ? billsCache.filter((bill) => bill.serialNumber === normalized)
+            : [],
       },
       getFallback: `/api/lookup?identifier=${encodeURIComponent(identifier)}&type=${identifierType}`,
     });
@@ -566,7 +599,8 @@ export async function quickLookup(
 
   if (config.providerMode === "demo") return serverLookup();
 
-  const directLookupCall = () => directLookup(identifier, identifierType, config, account, billsCache);
+  const directLookupCall = () =>
+    directLookup(identifier, identifierType, config, account, billsCache, context);
 
   if (preferDirect) {
     try {
@@ -584,7 +618,22 @@ export async function quickLookup(
   const taggedDirect = directLookupCall().then((result) => ({ result, via: "direct" as const }));
   try {
     const winner = await Promise.any([taggedServer, taggedDirect]);
-    if (winner.via === "direct") void rememberDirectMode();
+    if (winner.via === "direct") {
+      void rememberDirectMode(context);
+      return winner.result;
+    }
+    if (winner.result.degraded) {
+      /* سرور با دادهٔ جزئی برنده شده — تا ۳ ثانیه منتظر پاسخ کاملِ مسیر مستقیم می‌مانیم؛
+         در استعلام گروهی ۳۰۰ تایی این کار از ثبت بدهی صفر جلوگیری می‌کند */
+      const fullWinner = await Promise.race([
+        taggedDirect.catch(() => null),
+        sleep(GRACE_FOR_FULL_RESULT_MS).then(() => null),
+      ]);
+      if (fullWinner) {
+        void rememberDirectMode(context);
+        return fullWinner.result;
+      }
+    }
     return winner.result;
   } catch (error) {
     if (error instanceof AggregateError) {
@@ -608,11 +657,11 @@ export async function fetchMeterList(): Promise<{
   const rows = await getAllMeterRows();
   const settings = await getStoredSettings();
   const account = await getAccount();
-  const meters: MeterDTO[] = [];
-  for (const row of rows) {
-    const reading = await getLatestReadingRow(row.id);
-    meters.push(toMeterDTO(row, reading));
-  }
+  /* خواندن هم‌زمان همهٔ استعلام‌ها — برای ۳۰۰ کنتور به‌جای ۳۰۰ خواندن پشت‌سرهم */
+  const readings = await Promise.all(
+    rows.map((row) => getLatestReadingRow(row.id).catch(() => undefined)),
+  );
+  const meters = rows.map((row, index) => toMeterDTO(row, readings[index]));
   return {
     meters,
     summary: buildSummary(meters),
@@ -668,8 +717,16 @@ export async function fetchConsumptionHistory(
   const meterNumber = (reading?.meterNumber ?? "").trim();
   const subscriptionKey = subscriptionKeyOf(billId);
 
+  /* کانتکست مشترک برای همهٔ استعلام‌های ریز مصرف — یک‌بار خوانده می‌شود، نه به‌ازای هر قبض */
+  const historyContext: QuickLookupContext = {
+    config: await resolveProviderConfig(),
+    account: await getAccount(),
+    billsCache: await getBillsCache(),
+    preferDirect: (await getStoredSettings()).preferDirect,
+  };
+
   /* یافتن قبض‌های دوره‌های قبل همان اشتراک در کش قبوض حساب */
-  const cache = await getBillsCache();
+  const cache = historyContext.billsCache ?? [];
   const seen = new Set<string>([billId]);
   const candidates: CachedBill[] = [];
   for (const bill of cache) {
@@ -715,7 +772,7 @@ export async function fetchConsumptionHistory(
     await Promise.all(
       wave.map(async (bill) => {
         try {
-          const lookup = await quickLookup(bill.billIdentifier, "bill");
+          const lookup = await quickLookup(bill.billIdentifier, "bill", historyContext);
           accept(bill.billIdentifier, lookup.snapshot);
         } catch {
           /* قبض‌های ناموفق نادیده گرفته می‌شوند */
@@ -825,31 +882,47 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
   const now = new Date().toISOString();
   /* سابقهٔ ریز مصرف ذخیره‌شده هنگام استعلام مجدد پاک نمی‌شود */
   const previousReading = await getLatestReadingRow(meterId);
+  /* دادهٔ جزئی (پیشخوان ساپا) بدهی، مهلت پرداخت و مصرف دوره ندارد — اگر روی
+     استعلام قبلی نوشته شود، بدهی واقعی صفر نمایش داده می‌شود؛ پس مقادیر واقعیِ
+     قبلی حفظ می‌شوند و فقط فیلدهای واقعیِ تازه جایگزین می‌شوند */
+  const degraded = Boolean(snapshot.degraded);
+  const keepNumber = (previous: number | null | undefined, value: number): number =>
+    degraded ? Math.max(0, Math.round(previous ?? 0)) : Math.max(0, Math.round(value ?? 0));
+  const keepText = (snapshotValue: string | null | undefined, previous: string | null | undefined): string | null => {
+    if (!degraded) return snapshotValue || previous || null;
+    const next = (snapshotValue ?? "").trim();
+    if (next && next !== "—") return next;
+    return previous ?? null;
+  };
   const reading: Omit<ReadingRow, "id"> = {
     meterId,
-    meterNumber: snapshot.meterNumber || null,
-    billId: snapshot.billId || null,
-    paymentId: snapshot.paymentId || null,
-    companyName: snapshot.companyName || null,
-    customerName: snapshot.customerName || null,
-    customerCode: snapshot.customerCode || null,
-    address: snapshot.address || null,
-    city: snapshot.city || null,
-    province: snapshot.province || null,
-    tariffType: snapshot.tariffType || null,
-    phase: snapshot.phase || null,
-    debtAmount: Math.max(0, Math.round(snapshot.debtAmount ?? 0)),
-    paidAmount: Math.max(0, Math.round(snapshot.paidAmount ?? 0)),
-    consumptionKwh: Math.max(0, Math.round(snapshot.consumptionKwh ?? 0)),
-    previousConsumptionKwh: Math.max(0, Math.round(snapshot.previousConsumptionKwh ?? 0)),
+    meterNumber: keepText(snapshot.meterNumber || null, previousReading?.meterNumber),
+    billId: snapshot.billId || previousReading?.billId || null,
+    paymentId: keepText(snapshot.paymentId || null, previousReading?.paymentId),
+    companyName: keepText(snapshot.companyName || null, previousReading?.companyName),
+    customerName: keepText(snapshot.customerName || null, previousReading?.customerName),
+    customerCode: keepText(snapshot.customerCode || null, previousReading?.customerCode),
+    address: keepText(snapshot.address || null, previousReading?.address),
+    city: keepText(snapshot.city || null, previousReading?.city),
+    province: keepText(snapshot.province || null, previousReading?.province),
+    tariffType: keepText(snapshot.tariffType || null, previousReading?.tariffType),
+    phase: keepText(snapshot.phase || null, previousReading?.phase),
+    debtAmount: keepNumber(previousReading?.debtAmount, snapshot.debtAmount),
+    paidAmount: keepNumber(previousReading?.paidAmount, snapshot.paidAmount),
+    consumptionKwh: keepNumber(previousReading?.consumptionKwh, snapshot.consumptionKwh),
+    previousConsumptionKwh: keepNumber(previousReading?.previousConsumptionKwh, snapshot.previousConsumptionKwh),
     readingCurrent: Math.max(0, Math.round(snapshot.readingCurrent ?? 0)),
-    readingPrevious: Math.max(0, Math.round(snapshot.readingPrevious ?? 0)),
-    periodLabel: snapshot.periodLabel || null,
-    billStatus: snapshot.billStatus,
-    issueDate: snapshot.issueDate || null,
-    dueDate: snapshot.dueDate || null,
-    lastReadingAt: snapshot.lastReadingAt || null,
-    lastPaymentAt: snapshot.lastPaymentAt ?? null,
+    readingPrevious: keepNumber(previousReading?.readingPrevious, snapshot.readingPrevious),
+    periodLabel: degraded
+      ? (previousReading?.periodLabel ?? snapshot.periodLabel ?? null)
+      : snapshot.periodLabel || null,
+    billStatus: degraded ? (previousReading?.billStatus ?? snapshot.billStatus) : snapshot.billStatus,
+    issueDate: degraded ? (previousReading?.issueDate ?? snapshot.issueDate ?? null) : snapshot.issueDate || null,
+    dueDate: degraded ? (previousReading?.dueDate ?? snapshot.dueDate ?? null) : snapshot.dueDate || null,
+    lastReadingAt: degraded
+      ? (snapshot.lastReadingAt ?? previousReading?.lastReadingAt ?? null)
+      : snapshot.lastReadingAt || null,
+    lastPaymentAt: degraded ? (previousReading?.lastPaymentAt ?? null) : snapshot.lastPaymentAt ?? null,
     history:
       Array.isArray(snapshot.history) && snapshot.history.length
         ? snapshot.history
@@ -867,13 +940,40 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
   });
 }
 
-/* هم‌زمانی استعلام گروهی — استخر کارگرِ همیشه‌پُر؛ بدون انتظارِ موجی برای کندترین استعلام */
+/* ------------------------------------------------------------------ */
+/* استعلام گروهی — آماده برای ۳۰۰ قبض و بیشتر                            */
+/*                                                                      */
+/* ۱) استخر کارگرِ همیشه‌پُر (بدون انتظار موجی برای کندترین استعلام)؛      */
+/* ۲) کانتکست مشترک: پیکربندی/حساب/کش قبض یک‌بار خوانده می‌شود و وضعیت     */
+/*    «مسیر مستقیم» هم در حافظهٔ گروه به‌روز می‌شود؛                      */
+/* ۳) کنترل بار روی سرویس برق من: با موج خطاهای پیاپی، بین ارسال‌ها        */
+/*    تأخیر تدریجی اضافه و با بازگشت موفقیت‌ها کم می‌شود؛                 */
+/* ۴) تلاش مجدد خودکار برای موارد ناموفق (خطاهای گذرا) با هم‌زمانی کمتر؛  */
+/* ۵) شماره بدنهٔ یادگرفته‌شدهٔ هر استعلام موفق در کش قبوض نوشته می‌شود    */
+/*    تا استعلام‌های بعدی با شماره بدنه هم سریع پاسخ بگیرند.              */
+/* ------------------------------------------------------------------ */
+
 const REFRESH_CONCURRENCY = 16;
+const RETRY_CONCURRENCY = 8;
+/** پرش کوچک تصادفی بین ارسال درخواست‌ها تا ۱۶ اتصال هم‌زمان دقیقاً با هم شروع نشوند */
+const DISPATCH_JITTER_MS = 40;
+/** پس از این تعداد خطای پیاپی، تأخیر تدریجی بین ارسال‌ها فعال می‌شود */
+const PACE_TRIGGER_FAILURES = 4;
+const PACE_START_MS = 250;
+const PACE_MAX_MS = 1500;
+/** با هر موفقیت، اندکی از تأخیر کنترل بار کم می‌شود */
+const PACE_DECAY_MS = 120;
+const RETRY_BASE_DELAY_MS = 400;
+
+/** خطاهای قطعی که تلاش مجدد نتیجه‌ای ندارد */
+function isPermanentFailure(message: string): boolean {
+  return /پیدا نشد|شناسه قبض|متصل نیست|متصل شوید|نامعتبر|وارد کنید/.test(message);
+}
 
 /** استعلام گروهی: برای هر کنتور از API بی‌حالت استعلام می‌شود و نتیجه در مرورگر ذخیره می‌شود */
 export async function refreshMetersByIds(
   ids: number[],
-  options: { onProgress?: (done: number, total: number) => void } = {},
+  options: { onProgress?: (done: number, total: number, phase?: RefreshPhase) => void } = {},
 ): Promise<RefreshItemResult[]> {
   const all = await getAllMeterRows();
   const targets = ids.length ? all.filter((row) => ids.includes(row.id)) : all;
@@ -884,14 +984,21 @@ export async function refreshMetersByIds(
     config: await resolveProviderConfig(),
     account: await getAccount(),
     billsCache: await getBillsCache(),
+    preferDirect: (await getStoredSettings()).preferDirect,
   };
+
+  /* شماره بدنه‌های یادگرفته‌شده در طول گروه — یک‌بار در پایان ذخیره می‌شوند */
+  let cacheDirty = false;
 
   const results: (RefreshItemResult | undefined)[] = new Array(targets.length);
   let done = 0;
   let cursor = 0;
+  let paceDelayMs = 0;
+  let consecutiveFailures = 0;
 
-  const runOne = async (index: number): Promise<void> => {
+  const runOne = async (index: number, phase: RefreshPhase): Promise<void> => {
     const meter = targets[index];
+    const retried = phase === "retry";
     try {
       const lookup = await quickLookup(
         meter.identifier,
@@ -899,7 +1006,20 @@ export async function refreshMetersByIds(
         context,
       );
       await saveSnapshot(meter.id, lookup.snapshot);
-      results[index] = { id: meter.id, identifier: meter.identifier, ok: true };
+      /* یادگیری شماره بدنه — استعلام بعدیِ شماره‌بدنه‌ای بدون خواندن فهرست قبض جواب می‌گیرد */
+      const serial = (lookup.snapshot.meterNumber ?? "").trim();
+      const billId = (lookup.snapshot.billId ?? "").trim();
+      const cache = context.billsCache;
+      if (serial && billId && cache) {
+        const cacheIndex = cache.findIndex((bill) => bill.billIdentifier === billId);
+        if (cacheIndex >= 0 && cache[cacheIndex].serialNumber !== serial) {
+          cache[cacheIndex] = { ...cache[cacheIndex], serialNumber: serial };
+          cacheDirty = true;
+        }
+      }
+      results[index] = { id: meter.id, identifier: meter.identifier, ok: true, retried };
+      consecutiveFailures = 0;
+      paceDelayMs = Math.max(0, paceDelayMs - PACE_DECAY_MS);
     } catch (error) {
       const message = error instanceof Error ? error.message : "خطای نامشخص در استعلام";
       const row = await getMeterRow(meter.id);
@@ -912,24 +1032,63 @@ export async function refreshMetersByIds(
           updatedAt: new Date().toISOString(),
         });
       }
-      results[index] = { id: meter.id, identifier: meter.identifier, ok: false, error: message };
+      results[index] = { id: meter.id, identifier: meter.identifier, ok: false, error: message, retried };
+      consecutiveFailures += 1;
+      /* موج خطای پیاپی = فشار بیش از حد روی سرویس یا قطعی شبکه — بار را موقتاً کم می‌کنیم */
+      if (consecutiveFailures >= PACE_TRIGGER_FAILURES) {
+        paceDelayMs = Math.min(PACE_MAX_MS, paceDelayMs > 0 ? paceDelayMs * 2 : PACE_START_MS);
+      }
     } finally {
       done += 1;
-      options.onProgress?.(done, targets.length);
+      options.onProgress?.(done, targets.length, phase);
     }
   };
 
+  /* دورهٔ اصلی — هم‌زمانی کامل */
   const workers = Array.from(
     { length: Math.min(REFRESH_CONCURRENCY, targets.length) },
     async () => {
       while (cursor < targets.length) {
+        await sleep(paceDelayMs > 0 ? paceDelayMs * (0.5 + Math.random()) : Math.random() * DISPATCH_JITTER_MS);
         const index = cursor;
         cursor += 1;
-        await runOne(index);
+        await runOne(index, "lookup");
       }
     },
   );
   await Promise.all(workers);
+
+  /* تلاش مجدد خودکار موارد ناموفق — فقط خطاهای گذرا؛ خطاهای قطعی کنار گذاشته می‌شوند */
+  const retryIndexes: number[] = [];
+  for (let index = 0; index < targets.length; index += 1) {
+    const result = results[index];
+    if (result && !result.ok && result.error && !isPermanentFailure(result.error)) retryIndexes.push(index);
+  }
+
+  if (retryIndexes.length) {
+    let retryCursor = 0;
+    const retryWorkers = Array.from(
+      { length: Math.min(RETRY_CONCURRENCY, retryIndexes.length) },
+      async () => {
+        while (retryCursor < retryIndexes.length) {
+          await sleep(RETRY_BASE_DELAY_MS * (0.5 + Math.random()) + paceDelayMs);
+          const index = retryIndexes[retryCursor];
+          retryCursor += 1;
+          await runOne(index, "retry");
+        }
+      },
+    );
+    await Promise.all(retryWorkers);
+  }
+
+  if (cacheDirty && context.billsCache) {
+    try {
+      await saveBillsCache(context.billsCache);
+    } catch {
+      /* فقط بهینه‌سازی است */
+    }
+  }
+
   return results.filter((result): result is RefreshItemResult => Boolean(result));
 }
 
@@ -1321,7 +1480,7 @@ export async function importAccountBills(
   options: {
     refresh?: boolean;
     onlyIdentifiers?: string[];
-    onProgress?: (done: number, total: number) => void;
+    onProgress?: (done: number, total: number, phase?: RefreshPhase) => void;
   } = {},
 ): Promise<{ added: number; duplicates: number; totalBills: number }> {
   const bills = await getBillsCache();

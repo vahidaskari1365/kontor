@@ -49,6 +49,7 @@ import type {
   MetersSummary,
   ProviderMode,
   ProviderStatus,
+  RefreshPhase,
 } from "@/lib/types";
 
 type FilterKey = "all" | "debt" | "unpaid" | "overdue" | "paid" | "error" | "pending";
@@ -87,7 +88,7 @@ export function Dashboard() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
   const [refreshingIds, setRefreshingIds] = useState<Set<number>>(new Set());
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; phase?: RefreshPhase } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<MeterDTO[] | null>(null);
@@ -194,20 +195,24 @@ export function Dashboard() {
     setProgress({ done: 0, total: targets.length });
     let success = 0;
     let failure = 0;
+    let retried = 0;
 
     try {
       const results = await store.refreshMetersByIds(targets, {
-        onProgress: (done, total) => setProgress({ done, total }),
+        onProgress: (done, total, phase) => setProgress({ done, total, phase }),
       });
       success += results.filter((result) => result.ok).length;
       failure += results.filter((result) => !result.ok).length;
+      retried += results.filter((result) => result.retried).length;
       await loadMeters();
 
       if (failure === 0) {
         push(
           "success",
           `استعلام ${formatNumber(success)} کنتور انجام شد`,
-          "بدهی و مصرف دوره جاری همه کنتورها به‌روز شد.",
+          retried > 0
+            ? `همهٔ کنتورها به‌روز شدند؛ برای ${formatNumber(retried)} مورد، تلاش مجدد خودکار موفق بود.`
+            : "بدهی و مصرف دوره جاری همه کنتورها به‌روز شد.",
         );
       } else if (success === 0) {
         push("error", "استعلام هیچ کنتوری موفق نبود", "متن خطا در هر ردیف جدول نمایش داده شده است.");
@@ -215,7 +220,9 @@ export function Dashboard() {
         push(
           "info",
           `${formatNumber(success)} موفق و ${formatNumber(failure)} ناموفق`,
-          "جزئیات خطا زیر شناسه هر کنتور در جدول دیده می‌شود.",
+          retried > 0
+            ? `برای ${formatNumber(retried)} مورد تلاش مجدد خودکار انجام شد؛ جزئیات خطای بقیه زیر شناسه هر کنتور دیده می‌شود.`
+            : "جزئیات خطا زیر شناسه هر کنتور در جدول دیده می‌شود.",
         );
       }
     } catch (error) {
@@ -571,7 +578,11 @@ export function Dashboard() {
         {progress ? (
           <div className="mt-3">
             <div className="mb-1 flex items-center justify-between text-[0.7rem] text-slate-500">
-              <span>در حال استعلام از سامانه برق من...</span>
+              <span>
+                {progress.phase === "retry"
+                  ? "تلاش مجدد خودکار برای موارد ناموفق..."
+                  : "در حال استعلام از سامانه برق من..."}
+              </span>
               <span className="num">{formatNumber(progressPercent)}٪</span>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">

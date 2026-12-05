@@ -107,11 +107,16 @@ export type MeterListResponse = {
   history?: { totalDebt: number; fetchedAt: string }[];
 };
 
+/** فاز استعلام گروهی — «lookup» دورهٔ اصلی و «retry» تلاش مجدد خودکار موارد ناموفق */
+export type RefreshPhase = "lookup" | "retry";
+
 export type RefreshItemResult = {
   id: number;
   identifier: string;
   ok: boolean;
   error?: string;
+  /** در تلاش مجدد خودکار موفق/ناموفق شده است */
+  retried?: boolean;
 };
 
 export type RefreshResponse = {
