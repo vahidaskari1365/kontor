@@ -1,5 +1,5 @@
 import { jalaliToDate, normalizeIdentifier, toEnglishDigits } from "@/lib/format";
-import type { BillStatus, MeterSnapshot } from "@/lib/types";
+import type { BillStatus, ConsumptionPoint, MeterSnapshot } from "@/lib/types";
 
 /* ------------------------------------------------------------------ *
  * کد مشترک سامانه «برق من» (ساپا / توانیر) — بدون وابستگی به سرور
@@ -91,6 +91,7 @@ export type SaapaPowerBill = {
   active_peaktime_reading?: number;
   active_weekendtime_reading?: number;
   message?: string;
+  [key: string]: unknown;
 };
 
 export function readError(env: Envelope<unknown>, status: number): string {
@@ -157,6 +158,117 @@ function periodFromJalali(value: string | undefined): string {
   return `${JALALI_MONTHS[month - 1]} ${year}`;
 }
 
+/** نخستین مقدار مثبت از بین چند مقدار — صفر و ناموجود نادیده گرفته می‌شود */
+export function pickPositiveNumber(...values: (number | null | undefined)[]): number {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
+  }
+  return 0;
+}
+
+/** کلیدهای احتمالی دیماند در پاسخ سرویس — هر کدام که موجود باشد استفاده می‌شود */
+const DEMAND_KEYS = [
+  "max_demand",
+  "max_demand_kw",
+  "demand_kw",
+  "demand_amount",
+  "demand",
+  "max_demand_value",
+  "md_value",
+  "demand_value",
+];
+
+/** استخراج دیماند ثبت‌شده (kW) از پاسخ سرویس — اگر سرویس نداده باشد null */
+export function extractDemandKw(raw: Record<string, unknown> | null | undefined): number | null {
+  if (!raw) return null;
+  for (const key of DEMAND_KEYS) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      return Math.round(value * 100) / 100;
+    }
+    if (typeof value === "string") {
+      const parsed = Number(toEnglishDigits(value).replace(/[^\d.]/g, ""));
+      if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed * 100) / 100;
+    }
+  }
+  return null;
+}
+
+/** تعداد روز هر دوره = فاصلهٔ دو قرائت متوالی؛ دورهٔ اول بدون قرائت قبلی قابل محاسبه نیست */
+export function attachPeriodDays(points: ConsumptionPoint[], readDateOfBill: Map<string, string>): void {
+  for (let i = 1; i < points.length; i += 1) {
+    const iso = points[i].billId ? readDateOfBill.get(points[i].billId as string) : undefined;
+    const previousIso = points[i - 1].billId ? readDateOfBill.get(points[i - 1].billId as string) : undefined;
+    if (!iso || !previousIso) continue;
+    const ms = new Date(iso).getTime() - new Date(previousIso).getTime();
+    if (!Number.isFinite(ms) || ms <= 0) continue;
+    const days = Math.round(ms / 86400000);
+    if (days >= 1 && days <= 400) points[i].days = days;
+  }
+}
+
+/** تبدیل پاسخ قرائت پیشخوان به ساختار «قرائت زنده» برای نمایش در صفحهٔ کنتور */
+export function mapLastReadToLiveReading(billIdentifier: string, lastRead: LastReadShape): LiveReadingShape {
+  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const normal = Math.max(0, Number(lastRead.normal ?? 0));
+  const peak = Math.max(0, Number(lastRead.peak ?? 0));
+  const low = Math.max(0, Number(lastRead.low ?? 0));
+  const lastReadDate = parseJalali(lastRead.last_read_date);
+  const fullName = [lastRead.customer_name ?? "", lastRead.customer_family ?? ""]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ");
+  return {
+    billIdentifier: (lastRead.bill_identifier ?? billIdentifier).trim(),
+    serialNumber: (lastRead.serial_number ?? "").trim() || null,
+    customerName: fullName || null,
+    lastReadDate: lastRead.last_read_date ? toEnglishDigits(lastRead.last_read_date) : null,
+    lastReadIso: lastReadDate ? lastReadDate.toISOString() : null,
+    registers: { normal: round2(normal), peak: round2(peak), low: round2(low) },
+    registerTotal: round2(normal + peak + low),
+    adjustmentFactor:
+      typeof lastRead.adjustment_factor === "number" && lastRead.adjustment_factor > 0
+        ? lastRead.adjustment_factor
+        : null,
+    digitNumber: typeof lastRead.digit_number === "number" && lastRead.digit_number > 0 ? lastRead.digit_number : null,
+    days: typeof lastRead.days === "number" && lastRead.days > 0 ? Math.round(lastRead.days) : null,
+    counterType: typeof lastRead.counter_type === "number" ? lastRead.counter_type : null,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/** شکل پاسخ قرائت پیشخوان — هم در types و هم اینجا استفاده می‌شود */
+export type LastReadShape = {
+  bill_identifier?: string;
+  last_read_date?: string;
+  normal?: number;
+  peak?: number;
+  low?: number;
+  counter_type?: number;
+  customer_name?: string;
+  customer_family?: string;
+  serial_number?: string;
+  avg_cost?: number;
+  days?: number;
+  digit_number?: number;
+  adjustment_factor?: number;
+};
+
+export type LiveReadingShape = {
+  billIdentifier: string;
+  serialNumber: string | null;
+  customerName: string | null;
+  lastReadDate: string | null;
+  lastReadIso: string | null;
+  registers: { normal: number; peak: number; low: number };
+  registerTotal: number;
+  adjustmentFactor: number | null;
+  digitNumber: number | null;
+  days: number | null;
+  counterType: number | null;
+  fetchedAt: string;
+};
+
 /**
  * تبدیل پاسخ واقعی سرویس به ساختار نرم‌افزار.
  * مبلغ سرویس ساپا به ریال است و به تومان تبدیل می‌شود.
@@ -171,9 +283,11 @@ export function mapSaapaBillToSnapshot(input: {
   const { powerBill, billListItem } = input;
   const rialToToman = (value: number | undefined) => Math.round((value ?? 0) / 10);
 
-  const debtRial = powerBill.total_bill_debt ?? billListItem?.debt ?? 0;
-  const grossRial = powerBill.gross_amount ?? 0;
-  const isPaid = powerBill.ispaid ?? billListItem?.is_paid ?? false;
+  /* مبلغ بدهی — نخستین مقدار مثبت بین پاسخ جزئیات قبض و فهرست قبوض حساب؛
+     صفرِ پاسخ جزئیات نباید بدهی واقعی فهرست را پاک کند (مبلغ باید دقیق نمایش داده شود) */
+  const debtRial = pickPositiveNumber(powerBill.total_bill_debt, billListItem?.debt);
+  const grossRial = pickPositiveNumber(powerBill.gross_amount);
+  const isPaid = debtRial > 0 ? false : (powerBill.ispaid ?? billListItem?.is_paid ?? false);
   const dueDate = parseJalali(powerBill.payment_dead_line);
   const lastReadDate = parseJalali(powerBill.last_read_date);
 
@@ -205,6 +319,7 @@ export function mapSaapaBillToSnapshot(input: {
 
   const dueIso = dueDate ? dueDate.toISOString() : null;
   const lastReadIso = lastReadDate ? lastReadDate.toISOString() : null;
+  const demandKw = extractDemandKw(powerBill as unknown as Record<string, unknown>);
 
   return {
     meterNumber: (powerBill.serial_number ?? "").trim() || (input.identifierType === "meter" ? input.identifier : ""),
@@ -224,6 +339,7 @@ export function mapSaapaBillToSnapshot(input: {
     previousConsumptionKwh: 0,
     readingCurrent,
     readingPrevious: 0,
+    demandKw: demandKw ?? null,
     periodLabel: periodFromJalali(powerBill.last_read_date ?? powerBill.payment_dead_line),
     billStatus,
     issueDate: (lastReadIso ?? new Date().toISOString()) as string,

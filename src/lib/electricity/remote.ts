@@ -2,7 +2,12 @@ import "server-only";
 import { buildDemoSnapshot } from "@/lib/electricity/demo";
 import { ProviderError } from "@/lib/electricity/errors";
 import { fetchBills, fetchPowerBill, mapSaapaBillToSnapshot } from "@/lib/electricity/saapa";
-import { fetchLastReadData, mapLastReadToSnapshot } from "@/lib/electricity/pishkhan";
+import {
+  fetchLastReadData,
+  fetchPowerBillDataPishkhan,
+  mapLastReadToSnapshot,
+  type SaapaLastRead,
+} from "@/lib/electricity/pishkhan";
 import { normalizeIdentifier } from "@/lib/format";
 import type { CachedBill, IdentifierType, MeterSnapshot, ProviderConfig } from "@/lib/types";
 
@@ -58,18 +63,48 @@ function toCacheBill(raw: {
 
 /**
  * مسیر جایگزین «پیشخوان ساپا» — وقتی برق من از سرور و رله‌ها در دسترس نیست.
- * قرائت و نام مشترک واقعی می‌دهد؛ بدهی/مهلت ندارد (degraded).
+ *
+ * ترتیب تلاش:
+ * ۱) اگر توکن حساب برق من موجود باشد، جزئیات کامل قبض (مبلغ بدهی، مصرف، مهلت)
+ *    از درگاه پیشخوان خوانده می‌شود — این درگاه فیلتر جغرافیایی ندارد و «مبلغ
+ *    دقیق» را حتی بدون رله برمی‌گرداند؛
+ * ۲) در شکست یا بدون توکن، قرائت کنتور از پیشخوان (بدون توکن) — دادهٔ جزئی
+ *    بدون مبلغ بدهی (degraded).
  */
 async function pishkhanFallback(
   billIdentifier: string,
   identifierType: IdentifierType,
   config: ProviderConfig,
+  token?: string | null,
 ): Promise<RemoteLookupResult> {
+  if (token) {
+    try {
+      const powerBill = await fetchPowerBillDataPishkhan(billIdentifier, token, undefined, config.proxyUrl);
+      return {
+        snapshot: mapSaapaBillToSnapshot({
+          billIdentifier,
+          powerBill: powerBill as never,
+          identifierType,
+          identifier: billIdentifier,
+        }),
+      };
+    } catch {
+      /* توکن در پیشخوان پذیرفته نشد — به قرائت بدون مبلغ برمی‌گردیم */
+    }
+  }
   const lastRead = await fetchLastReadData(billIdentifier, undefined, config.proxyUrl);
   return {
     snapshot: mapLastReadToSnapshot({ billIdentifier, lastRead, identifierType, identifier: billIdentifier }),
     degraded: true,
   };
+}
+
+/** قرائت خام پیشخوان — برای مسیر قرائت زنده و مسیر جزئی */
+export async function pishkhanLastRead(
+  billIdentifier: string,
+  config: ProviderConfig,
+): Promise<SaapaLastRead> {
+  return fetchLastReadData(billIdentifier, undefined, config.proxyUrl);
 }
 
 /** استعلام بدون اتصال (مهمان) — فقط با شناسه قبض یا کش قبوض مرورگر */
@@ -102,6 +137,7 @@ async function lookupGuest(
         is_paid: cached.isPaid,
         co_code_title: cached.companyTitle ?? undefined,
       },
+      context,
     );
   }
 
@@ -114,7 +150,7 @@ async function lookupGuest(
         co_code_title: cache.find((bill) => bill.billIdentifier === normalized)?.companyTitle ?? undefined,
       }
     : undefined;
-  return lookupGuestByBill(normalized, identifierType, config, normalized, cachedListItem);
+  return lookupGuestByBill(normalized, identifierType, config, normalized, cachedListItem, context);
 }
 
 /** استعلام مهمان با شناسه قبض — برق من (رله‌دار) و در شکست، پیشخوان */
@@ -124,6 +160,7 @@ async function lookupGuestByBill(
   config: ProviderConfig,
   identifier: string,
   cachedListItem?: { bill_identifier?: string; bill_title?: string; debt?: number; is_paid?: boolean; co_code_title?: string },
+  context?: LookupContext,
 ): Promise<RemoteLookupResult> {
   try {
     const powerBill = await fetchPowerBill(billIdentifier, undefined, config.apiBaseUrl, config.proxyUrl);
@@ -138,7 +175,8 @@ async function lookupGuestByBill(
     };
   } catch (error) {
     try {
-      return await pishkhanFallback(billIdentifier, identifierType, config);
+      /* حتی در حالت مهمان، اگر توکن در کانتکست باشد مسیر کامل پیشخوان امتحان می‌شود */
+      return await pishkhanFallback(billIdentifier, identifierType, config, context?.token ?? null);
     } catch {
       throw error;
     }

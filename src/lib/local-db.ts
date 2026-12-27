@@ -54,13 +54,22 @@ export type ReadingRow = {
   previousConsumptionKwh: number;
   readingCurrent: number;
   readingPrevious: number;
+  /** دیماند ثبت‌شده (kW) — اگر سرویس نداده باشد null */
+  demandKw?: number | null;
   periodLabel: string | null;
   billStatus: string;
   issueDate: string | null;
   dueDate: string | null;
   lastReadingAt: string | null;
   lastPaymentAt: string | null;
-  history: { period: string; consumptionKwh: number; amount: number }[];
+  history: {
+    period: string;
+    consumptionKwh: number;
+    amount: number;
+    billId?: string;
+    days?: number;
+    demandKw?: number;
+  }[];
   source: string;
   fetchedAt: string;
 };

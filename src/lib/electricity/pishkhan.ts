@@ -1,7 +1,10 @@
 import "server-only";
 import { jalaliToDate, toEnglishDigits } from "@/lib/format";
 import type { MeterSnapshot } from "@/lib/types";
+import { mapLastReadToLiveReading } from "@/lib/electricity/saapa-shared";
 import { outboundFetch } from "@/lib/outbound";
+
+export { mapLastReadToLiveReading };
 
 /* ------------------------------------------------------------------ *
  * کلاینت «پیشخوان ساپا» (pishkhan-api.saapa.ir)
@@ -57,18 +60,21 @@ async function callPishkhan<T>(
   body: Record<string, unknown>,
   baseUrl?: string,
   proxyUrl?: string,
+  token?: string,
 ): Promise<T> {
   const base = getPishkhanBaseUrl(baseUrl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
+    const headers: Record<string, string> = {
+      "content-type": "application/json; charset=utf-8",
+      accept: "application/json",
+      "user-agent": "Barghino/1.2 (+pishkhan)",
+    };
+    if (token) headers.authorization = `Bearer ${token}`;
     const { response } = await outboundFetch(`${base}${path}`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        accept: "application/json",
-        "user-agent": "Barghino/1.2 (+pishkhan)",
-      },
+      headers,
       body: JSON.stringify(body),
       proxyUrl: proxyUrl ?? "",
       timeoutMs: 12000,
@@ -105,6 +111,34 @@ export async function fetchLastReadData(
   if (!id) throw new Error("شناسه قبض نامعتبر است.");
   const data = await callPishkhan<SaapaLastRead>("/api/sale/GetLastReadData", { bill_identifier: id }, baseUrl, proxyUrl);
   if (!data) throw new Error("اطلاعات قرائت از پیشخوان ساپا دریافت نشد.");
+  return data;
+}
+
+/**
+ * جزئیات کامل قبض (مبلغ بدهی، مصرف، مهلت) از درگاه پیشخوان با توکن حساب برق من.
+ *
+ * درگاه uiapi2 از سرورهای خارج از ایران فیلتر جغرافیایی می‌شود، اما درگاه
+ * پیشخوان (pishkhan-api.saapa.ir) فیلتر ندارد و همان اندپوینت GetPowerBillData
+ * را با همان توکن حساب ارائه می‌دهد — با این مسیر «مبلغ بدهی دقیق» حتی بدون
+ * رله/پروکسی از سرور قابل دریافت است.
+ */
+export async function fetchPowerBillDataPishkhan(
+  billIdentifier: string,
+  token: string,
+  baseUrl?: string,
+  proxyUrl?: string,
+): Promise<Record<string, unknown>> {
+  const id = toEnglishDigits(billIdentifier).replace(/[^0-9]/g, "");
+  if (!id) throw new Error("شناسه قبض نامعتبر است.");
+  if (!token) throw new Error("برای دریافت جزئیات قبض از پیشخوان، توکن حساب برق من لازم است.");
+  const data = await callPishkhan<Record<string, unknown>>(
+    "/api/ebills/GetPowerBillData",
+    { bill_identifier: id },
+    baseUrl,
+    proxyUrl,
+    token,
+  );
+  if (!data) throw new Error("جزئیات قبض از پیشخوان ساپا دریافت نشد.");
   return data;
 }
 

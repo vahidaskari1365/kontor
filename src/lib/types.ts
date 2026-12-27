@@ -8,7 +8,14 @@ export type MeterStatus = "pending" | "ok" | "error";
 export type ConsumptionPoint = {
   period: string;
   consumptionKwh: number;
+  /** مبلغ قابل پرداخت همان دوره (تومان) — قبض پرداخت‌شده: مبلغ قبض، قبض بدهکار: بدهی */
   amount: number;
+  /** شناسه قبض همان دوره (۱۳ رقم) */
+  billId?: string;
+  /** تعداد روز دوره */
+  days?: number;
+  /** دیماند ثبت‌شدهٔ همان دوره (kW) — اگر سرویس بدهد */
+  demandKw?: number;
 };
 
 /** داده‌ای که از سامانه برق من (یا شبیه‌ساز) دریافت می‌شود */
@@ -30,6 +37,8 @@ export type MeterSnapshot = {
   previousConsumptionKwh: number;
   readingCurrent: number;
   readingPrevious: number;
+  /** دیماند ثبت‌شده (kW) — فقط اگر سرویس بدهد؛ در غیر این صورت null */
+  demandKw?: number | null;
   periodLabel: string;
   billStatus: BillStatus;
   issueDate: string;
@@ -64,6 +73,8 @@ export type ReadingDTO = {
   previousConsumptionKwh: number;
   readingCurrent: number;
   readingPrevious: number;
+  /** دیماند ثبت‌شده (kW) — اگر سرویس نداده باشد null */
+  demandKw: number | null;
   periodLabel: string;
   billStatus: BillStatus;
   issueDate: string | null;
@@ -178,6 +189,27 @@ export type ProviderStatus = {
 };
 
 export type OtpStep = "code-sent" | "connected";
+
+/** قرائت زندهٔ کنتور از پیشخوان ساپا (بدون توکن، بدون فیلتر جغرافیایی) */
+export type LiveReadingDTO = {
+  billIdentifier: string;
+  serialNumber: string | null;
+  customerName: string | null;
+  /** تاریخ آخرین قرائت (شمسی، مثل ۱۴۰۵/۱۰/۰۱) */
+  lastReadDate: string | null;
+  lastReadIso: string | null;
+  /** شمارندهٔ هر تعرفه — تجمعی از نصب کنتور */
+  registers: { normal: number; peak: number; low: number };
+  registerTotal: number;
+  /** ضریب کنتور (ترانس جریان) */
+  adjustmentFactor: number | null;
+  digitNumber: number | null;
+  /** تعداد روز دورهٔ جاری */
+  days: number | null;
+  /** نوع کنتور */
+  counterType: number | null;
+  fetchedAt: string;
+};
 
 /** قبض شناخته‌شدهٔ حساب برق من (کش سمت مرورگر — نگاشت شماره بدنه به شناسه قبض) */
 export type CachedBill = {

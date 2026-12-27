@@ -1,10 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Download, Gauge, Loader2, TrendingDown, TrendingUp, Zap } from "lucide-react";
+import { CalendarClock, CircleDollarSign, Download, Gauge, Loader2, TrendingDown, TrendingUp, Zap } from "lucide-react";
 import { ConsumptionChart } from "@/components/ConsumptionChart";
 import { ToastStack, useToasts } from "@/components/Toast";
-import { formatKwh, formatNumber, toPersianDigits } from "@/lib/format";
+import { formatKwh, formatNumber, formatToman, toPersianDigits } from "@/lib/format";
 import * as store from "@/lib/store";
 import type { ConsumptionPoint, MeterDTO } from "@/lib/types";
 
@@ -40,8 +40,24 @@ export function ConsumptionSummary({
       current && previous && previous.consumptionKwh > 0
         ? Math.round(((current.consumptionKwh - previous.consumptionKwh) / previous.consumptionKwh) * 100)
         : null;
-    return { current, previous, average, peak, changePct, count: points.length };
-  }, [points]);
+    /* دیماند ثبت‌شدهٔ سرویس؛ اگر نبود برآورد از متوسط بار دورهٔ جاری (kWh ÷ روز ÷ ۲۴) */
+    const realDemand = meter.reading?.demandKw ?? null;
+    const estimatedDemand =
+      current?.days && current.days > 0
+        ? Math.round((current.consumptionKwh / (current.days * 24)) * 10) / 10
+        : null;
+    return {
+      current,
+      previous,
+      average,
+      peak,
+      changePct,
+      count: points.length,
+      realDemand,
+      estimatedDemand,
+      currentDailyAvg: current?.days && current.days > 0 ? Math.round((current.consumptionKwh / current.days) * 10) / 10 : null,
+    };
+  }, [points, meter.reading?.demandKw]);
 
   const chartPoints = points.slice(-CHART_MAX_POINTS);
   const tablePoints = points.slice(-TABLE_MAX_POINTS).reverse();
@@ -89,7 +105,7 @@ export function ConsumptionSummary({
         <div>
           <h2 className="m-0 text-[0.98rem] font-extrabold text-ink-900">خلاصهٔ مصرف</h2>
           <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
-            ریز مصرف ماهانهٔ این شناسه / کنتور بر حسب کیلووات‌ساعت
+            ریز مصرف دوره‌به‌دورهٔ این شناسه / کنتور — مصرف، مبلغ قابل پرداخت و تعداد روز هر دوره
           </p>
         </div>
         <span className="chip border border-slate-200 bg-slate-50 text-slate-500">
@@ -102,13 +118,30 @@ export function ConsumptionSummary({
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
           <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
             <Zap className="size-3.5 text-sky-500" />
-            مصرف دوره جاری
+            مصرف دورهٔ جاری
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
             {stats.current ? formatKwh(stats.current.consumptionKwh) : "—"}
           </p>
           <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
-            دوره قبل: {stats.previous ? formatNumber(stats.previous.consumptionKwh) : "—"}
+            دورهٔ قبل: {stats.previous ? formatNumber(stats.previous.consumptionKwh) : "—"}
+            {stats.current?.days ? ` • ${formatNumber(stats.current.days)} روز` : ""}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            <CircleDollarSign className="size-3.5 text-rose-500" />
+            مبلغ قابل پرداخت دورهٔ جاری
+          </p>
+          <p
+            className={`num m-0 mt-1 text-[1.05rem] font-extrabold ${
+              (stats.current?.amount ?? 0) > 0 ? "text-rose-600" : "text-ink-900"
+            }`}
+          >
+            {stats.current && stats.current.amount > 0 ? formatToman(stats.current.amount) : "—"}
+          </p>
+          <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
+            بدهی دورهٔ جاری یا مبلغ قبض پرداخت‌شده
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
@@ -121,11 +154,32 @@ export function ConsumptionSummary({
           </p>
           <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
             بر اساس {formatNumber(stats.count)} دوره
+            {stats.currentDailyAvg !== null ? ` • روزانه: ${formatNumber(stats.currentDailyAvg)} kWh` : ""}
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
           <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
             <TrendingUp className="size-3.5 text-amber-500" />
+            دیماند
+          </p>
+          <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
+            {stats.realDemand
+              ? `${formatNumber(stats.realDemand)} kW`
+              : stats.estimatedDemand !== null
+                ? `≈ ${formatNumber(stats.estimatedDemand)} kW`
+                : "—"}
+          </p>
+          <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
+            {stats.realDemand
+              ? "دیماند ثبت‌شدهٔ سرویس"
+              : stats.estimatedDemand !== null
+                ? "برآورد از متوسط بار دورهٔ جاری"
+                : "با دریافت روزهای دوره محاسبه می‌شود"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+          <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
+            <CalendarClock className="size-3.5 text-emerald-500" />
             پرمصرف‌ترین دوره
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
@@ -142,7 +196,7 @@ export function ConsumptionSummary({
             ) : (
               <TrendingUp className="size-3.5 text-slate-400" />
             )}
-            تغییر نسبت به دوره قبل
+            تغییر نسبت به دورهٔ قبل
           </p>
           <p
             className={`num m-0 mt-1 text-[1.05rem] font-extrabold ${
@@ -160,7 +214,7 @@ export function ConsumptionSummary({
               : `${stats.changePct > 0 ? "+" : stats.changePct < 0 ? "−" : ""}${toPersianDigits(String(Math.abs(stats.changePct)))}٪`}
           </p>
           <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
-            {stats.changePct === null ? "دادهٔ دو دوره لازم است" : "مصرف این دوره در برابر دوره قبل"}
+            {stats.changePct === null ? "دادهٔ دو دوره لازم است" : "مصرف این دوره در برابر دورهٔ قبل"}
           </p>
         </div>
       </div>
@@ -178,12 +232,15 @@ export function ConsumptionSummary({
 
       {tablePoints.length ? (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[420px] border-collapse text-[0.76rem]">
+          <table className="w-full min-w-[680px] border-collapse text-[0.76rem]">
             <thead>
               <tr className="bg-slate-50 text-slate-500">
                 <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
+                <th className="px-2 py-1.5 text-right font-semibold">شناسه قبض</th>
                 <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
-                <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قبض (تومان)</th>
+                <th className="px-2 py-1.5 text-right font-semibold">روز</th>
+                <th className="px-2 py-1.5 text-right font-semibold">میانگین روزانه (kWh)</th>
+                <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قابل پرداخت (تومان)</th>
               </tr>
             </thead>
             <tbody>
@@ -193,8 +250,17 @@ export function ConsumptionSummary({
                   className={index === 0 ? "border-t border-slate-100 bg-brand-50/30" : "border-t border-slate-100"}
                 >
                   <td className="px-2 py-1.5 text-slate-600">{point.period}</td>
+                  <td className="num ltr px-2 py-1.5 text-slate-500">
+                    {point.billId ? toPersianDigits(point.billId) : "—"}
+                  </td>
                   <td className="num px-2 py-1.5 font-semibold text-ink-900">
                     {formatNumber(point.consumptionKwh)}
+                  </td>
+                  <td className="num px-2 py-1.5 text-slate-600">{point.days ? formatNumber(point.days) : "—"}</td>
+                  <td className="num px-2 py-1.5 text-slate-600">
+                    {point.days && point.days > 0
+                      ? formatNumber(Math.round((point.consumptionKwh / point.days) * 10) / 10)
+                      : "—"}
                   </td>
                   <td className="num px-2 py-1.5 text-slate-600">
                     {point.amount > 0 ? formatNumber(point.amount) : "—"}
@@ -210,7 +276,7 @@ export function ConsumptionSummary({
         <p className="m-0 flex items-center gap-1.5 text-[0.72rem] leading-5 text-slate-500">
           <Download className="size-3.5 shrink-0 text-brand-600" />
           قبض‌های دوره‌های قبلِ همین اشتراک (۷ رقم اول شناسه قبض مشترک است) از برق من خوانده می‌شود؛ حداکثر ۱۶ قبض در
-          هر دریافت.
+          هر دریافت. شناسه قبض هر دوره در جدول بالا ثبت می‌شود.
         </p>
         <button
           type="button"

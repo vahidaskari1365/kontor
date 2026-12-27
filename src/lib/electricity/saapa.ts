@@ -2,6 +2,7 @@ import "server-only";
 import { ProviderError } from "@/lib/electricity/errors";
 import { outboundFetch } from "@/lib/outbound";
 import { relayFetch } from "@/lib/electricity/relay";
+import { fetchPowerBillDataPishkhan } from "@/lib/electricity/pishkhan";
 import {
   assertBillIdentifier,
   assertSaapaMobile,
@@ -57,7 +58,15 @@ async function directAttempt(
 
 async function callSaapa<T>(
   path: string,
-  options: { method: "GET" | "POST"; body?: unknown; token?: string; baseUrl?: string; proxyUrl?: string },
+  options: {
+    method: "GET" | "POST";
+    body?: unknown;
+    token?: string;
+    baseUrl?: string;
+    proxyUrl?: string;
+    /** پرش از رله‌های عمومی — برای مرحلهٔ سریع پیش از مسیر پیشخوان */
+    skipRelay?: boolean;
+  },
 ): Promise<T> {
   const base = getSaapaBaseUrl(options.baseUrl);
   const configuredProxy = (options.proxyUrl ?? process.env.SAAPA_PROXY_URL ?? "").trim();
@@ -82,7 +91,7 @@ async function callSaapa<T>(
     }
 
     // مرحلهٔ ۲ — رله‌های عمومی ایرانی (وقتی مسیر مستقیم فیلتر شد یا برقرار نشد)
-    if (!reply || geoBlocked) {
+    if (!options.skipRelay && (!reply || geoBlocked)) {
       try {
         const relayed = await relayFetch(url, {
           method: options.method,
@@ -183,10 +192,46 @@ export async function fetchPowerBill(
   proxyUrl?: string,
 ): Promise<SaapaPowerBill> {
   const id = assertBillIdentifier(billIdentifier);
+  const endpoint = { method: "POST" as const, body: { bill_identifier: id } };
+
+  if (token) {
+    /* مرحلهٔ سریع — اتصال مستقیم بدون انتظار رله‌ها؛ فیلتر جغرافیایی در چند صدم‌ثانیه مشخص می‌شود */
+    let fastError: unknown = null;
+    try {
+      return await callSaapa<SaapaPowerBill>("/api/ebills/GetPowerBillData", {
+        ...endpoint,
+        token,
+        baseUrl,
+        proxyUrl,
+        skipRelay: true,
+      });
+    } catch (error) {
+      fastError = error;
+      /* درگاه پیشخوان فیلتر جغرافیایی ندارد و با همان توکن جزئیات کامل قبض
+         (مبلغ بدهی دقیق) را می‌دهد — سریع‌تر از انتظار برای رله‌های عمومی */
+      try {
+        const data = await fetchPowerBillDataPishkhan(id, token, undefined, proxyUrl);
+        return data as unknown as SaapaPowerBill;
+      } catch {
+        /* پیشخوان هم پاسخ نداد — مسیر کامل با رله‌ها امتحان می‌شود */
+      }
+    }
+    /* مرحلهٔ کامل — همان رفتار قبلی با رله‌های عمومی */
+    try {
+      return await callSaapa<SaapaPowerBill>("/api/ebills/GetPowerBillData", {
+        ...endpoint,
+        token,
+        baseUrl,
+        proxyUrl,
+      });
+    } catch {
+      throw fastError instanceof Error ? fastError : new Error("استعلام قبض ناموفق بود.");
+    }
+  }
+
   const data = await callSaapa<SaapaPowerBill>("/api/ebills/GetPowerBillData", {
     method: "POST",
     body: { bill_identifier: id },
-    token,
     baseUrl,
     proxyUrl,
   });

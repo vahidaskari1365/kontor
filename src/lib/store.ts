@@ -16,7 +16,12 @@ import {
   sendOtpCodeDirect,
   verifyOtpCodeDirect,
 } from "@/lib/electricity/saapa-browser";
-import { mapSaapaBillToSnapshot, subscriptionKeyOf } from "@/lib/electricity/saapa-shared";
+import {
+  attachPeriodDays,
+  mapSaapaBillToSnapshot,
+  pickPositiveNumber,
+  subscriptionKeyOf,
+} from "@/lib/electricity/saapa-shared";
 import { jalaliPeriodSortKey, normalizeIdentifier } from "@/lib/format";
 import {
   deleteMeterRows,
@@ -38,6 +43,7 @@ import type {
   ConsumptionPoint,
   IdentifierType,
   ImportResponse,
+  LiveReadingDTO,
   MeterDTO,
   MetersSummary,
   ProviderConfig,
@@ -73,6 +79,7 @@ function toReadingDTO(row: ReadingRow): ReadingDTO {
     previousConsumptionKwh: row.previousConsumptionKwh,
     readingCurrent: row.readingCurrent,
     readingPrevious: row.readingPrevious,
+    demandKw: typeof row.demandKw === "number" && row.demandKw > 0 ? row.demandKw : null,
     periodLabel: row.periodLabel ?? "",
     billStatus:
       row.billStatus === "paid" || row.billStatus === "overdue" ? row.billStatus : "unpaid",
@@ -654,6 +661,7 @@ export async function fetchMeterList(): Promise<{
   providerMode: ProviderMode;
   accountConnected: boolean;
 }> {
+  await ensureSeedMeters();
   const rows = await getAllMeterRows();
   const settings = await getStoredSettings();
   const account = await getAccount();
@@ -680,6 +688,39 @@ export async function getMeterById(id: number): Promise<MeterDTO | null> {
 export async function getMeterHistory(id: number, limit = 20): Promise<ReadingDTO[]> {
   const rows = await getReadingRowsForMeter(id, limit);
   return rows.map(toReadingDTO);
+}
+
+/* ------------------------------------------------------------------ */
+/* کنتورهای پایهٔ کاربر — یک‌بار در نخستین باز شدن داشبورد ثبت می‌شوند      */
+/* ------------------------------------------------------------------ */
+
+const SEED_METERS_FLAG = "seed-meters-applied";
+
+/** کنتورهای واقعی کاربر با نام‌هایی که خودش مشخص کرده — شناسهٔ تکراری فقط یک ردیف می‌سازد */
+const SEED_METERS: { identifier: string; label: string; groupName: string }[] = [
+  { identifier: "6666854206222", label: "کمپ بی سی - ساختمان اداری تعمیرگاه", groupName: "کمپ بی سی" },
+  { identifier: "6666815106229", label: "کمپ دیلم ذرت خشک کنی", groupName: "کمپ دیلم" },
+  { identifier: "6666815406222", label: "باغ 1", groupName: "باغ" },
+  { identifier: "6666816506220", label: "کمپ دیلم تعمیرگاه / دیلم", groupName: "کمپ دیلم" },
+];
+
+async function ensureSeedMeters(): Promise<void> {
+  try {
+    const applied = await kvGet<boolean>(SEED_METERS_FLAG);
+    if (applied) return;
+    for (const seed of SEED_METERS) {
+      /* شناسهٔ موجود (از قبض‌های حساب) فقط نام‌گذاری می‌شود؛ تکراری ساخته نمی‌شود */
+      await upsertMeterRow({
+        identifier: seed.identifier,
+        identifierType: "bill",
+        label: seed.label,
+        groupName: seed.groupName,
+      });
+    }
+    await kvSet(SEED_METERS_FLAG, true);
+  } catch {
+    /* ثبت کنتورهای پایه نباید مانع نمایش فهرست شود */
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -742,6 +783,8 @@ export async function fetchConsumptionHistory(
 
   const updatedCache = cache.slice();
   const remotePoints: ConsumptionPoint[] = [];
+  /** تاریخ قرائت هر قبض — مبنای محاسبهٔ «تعداد روز» هر دوره */
+  const readDateOfBill = new Map<string, string>();
   let acceptedBills = 0;
 
   const accept = (candidateId: string, snapshot: import("@/lib/types").MeterSnapshot): void => {
@@ -757,12 +800,17 @@ export async function fetchConsumptionHistory(
     }
     const consumption = Math.max(0, Math.round(snapshot.consumptionKwh ?? 0));
     if (consumption <= 0) return;
-    const rawGross = Number(snapshot.raw?.gross_amount_rial ?? 0);
     acceptedBills += 1;
+    /* مبلغ قابل پرداخت: قبض پرداخت‌شده → مبلغ قبض؛ قبض بدهکار → بدهی (نخستین مقدار مثبت) */
+    const grossToman = Math.round(Number(snapshot.raw?.gross_amount_rial ?? 0) / 10);
+    const amount = pickPositiveNumber(grossToman, snapshot.debtAmount, snapshot.paidAmount);
+    if (snapshot.lastReadingAt) readDateOfBill.set(candidateId, snapshot.lastReadingAt);
     remotePoints.push({
       period: snapshot.periodLabel || "دوره جاری",
       consumptionKwh: consumption,
-      amount: rawGross > 0 ? Math.round(rawGross / 10) : Math.max(0, Math.round(snapshot.paidAmount ?? 0)),
+      amount,
+      billId: candidateId,
+      ...(typeof snapshot.demandKw === "number" && snapshot.demandKw > 0 ? { demandKw: snapshot.demandKw } : {}),
     });
   };
 
@@ -796,7 +844,13 @@ export async function fetchConsumptionHistory(
     if (!row.periodLabel || consumption <= 0) continue;
     const sortKey = jalaliPeriodSortKey(row.periodLabel);
     if (merged.has(sortKey)) continue;
-    merged.set(sortKey, { period: row.periodLabel, consumptionKwh: consumption, amount: 0 });
+    /* مبلغ قابل پرداخت همین دوره: بدهی اگر بدهکار است، وگرنه مبلغ پرداخت‌شده */
+    merged.set(sortKey, {
+      period: row.periodLabel,
+      consumptionKwh: consumption,
+      amount: pickPositiveNumber(row.debtAmount, row.paidAmount),
+      ...(row.billId ? { billId: row.billId } : {}),
+    });
   }
   const points = [...merged.values()].sort((a, b) => {
     const keyA = jalaliPeriodSortKey(a.period);
@@ -806,6 +860,17 @@ export async function fetchConsumptionHistory(
     return 0;
   });
 
+  /* تعداد روز هر دوره = فاصلهٔ تاریخ قرائت آن دوره تا قرائت دورهٔ قبلی */
+  attachPeriodDays(points, readDateOfBill);
+
+  /* تعداد روز دورهٔ جاری از قرائت زندهٔ پیشخوان (بدون توکن، سریع) */
+  const live = await fetchLiveReadingByBillId(billId).catch(() => null);
+  if (live?.days) {
+    const currentKey = jalaliPeriodSortKey(reading?.periodLabel ?? "");
+    const currentPoint = points.find((point) => jalaliPeriodSortKey(point.period) === currentKey);
+    if (currentPoint && !currentPoint.days) currentPoint.days = live.days;
+  }
+
   /* ذخیرهٔ ریز مصرف در آخرین استعلام برای نمایش آفلاین بعدی */
   const latest = await getLatestReadingRow(meterId);
   if (latest && points.length) {
@@ -813,6 +878,39 @@ export async function fetchConsumptionHistory(
   }
 
   return { points, fetchedBills: targets.length, acceptedBills };
+}
+
+/* ------------------------------------------------------------------ */
+/* قرائت زندهٔ کنتور از پیشخوان ساپا — بدون توکن، بدون فیلتر جغرافیایی   */
+/* ------------------------------------------------------------------ */
+
+/** قرائت زندهٔ یک کنتور (شمارنده‌ها، تاریخ قرائت، ضریب و روز دورهٔ جاری) */
+export async function fetchLiveReading(meterId: number): Promise<LiveReadingDTO> {
+  const dto = await getMeterById(meterId);
+  const billId = (dto?.reading?.billId ?? "").trim();
+  const identifier = dto?.identifier ?? "";
+  const candidate = /^\d{8,}$/.test(billId)
+    ? billId
+    : dto?.identifierType === "bill" && /^\d{8,}$/.test(identifier)
+      ? identifier
+      : "";
+  if (!candidate) {
+    throw new Error("برای قرائت زنده ابتدا یک استعلام موفق انجام دهید (شناسه قبض لازم است).");
+  }
+  return fetchLiveReadingByBillId(candidate);
+}
+
+async function fetchLiveReadingByBillId(billIdentifier: string): Promise<LiveReadingDTO> {
+  const config = await resolveProviderConfig();
+  const data = await requestJson<{ live?: LiveReadingDTO; error?: string }>({
+    path: "/api/live",
+    method: "POST",
+    body: { billIdentifier, config },
+    getFallback: `/api/live?billIdentifier=${encodeURIComponent(billIdentifier)}`,
+  });
+  if (data?.error) throw new Error(data.error);
+  if (!data?.live) throw new Error("قرائت زنده از پیشخوان ساپا دریافت نشد.");
+  return data.live;
 }
 
 export type UpsertMeterInput = {
@@ -913,6 +1011,9 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
     previousConsumptionKwh: keepNumber(previousReading?.previousConsumptionKwh, snapshot.previousConsumptionKwh),
     readingCurrent: Math.max(0, Math.round(snapshot.readingCurrent ?? 0)),
     readingPrevious: keepNumber(previousReading?.readingPrevious, snapshot.readingPrevious),
+    demandKw: degraded
+      ? (previousReading?.demandKw ?? null)
+      : (typeof snapshot.demandKw === "number" && snapshot.demandKw > 0 ? snapshot.demandKw : null),
     periodLabel: degraded
       ? (previousReading?.periodLabel ?? snapshot.periodLabel ?? null)
       : snapshot.periodLabel || null,

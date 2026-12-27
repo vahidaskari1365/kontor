@@ -18,6 +18,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { ConsumptionSummary } from "@/components/ConsumptionSummary";
+import { LiveReadingPanel } from "@/components/LiveReading";
 import { ManualEntry } from "@/components/ManualEntry";
 import { MeterActions } from "@/components/MeterActions";
 import { BillStatusChip, IdentifierTypeChip, InfoRow, MeterStatusChip } from "@/components/ui";
@@ -89,6 +90,14 @@ export default function MeterDetailPage() {
 
   const reading = meter.reading;
   const title = meter.label || reading?.customerName || `کنتور ${toPersianDigits(meter.identifier)}`;
+  /* حالت نمایش مبلغ: بدهکار / بدون بدهی / نامشخص (دادهٔ جزئی پیشخوان بدون مبلغ) */
+  const debtState = !reading
+    ? "unknown"
+    : reading.debtAmount > 0
+      ? "debtor"
+      : reading.source === "pishkhan"
+        ? "unknown"
+        : "clear";
 
   return (
     <div className="space-y-5">
@@ -131,14 +140,23 @@ export default function MeterDetailPage() {
               </p>
             </div>
             <div className="rounded-2xl border border-white/15 bg-white/95 p-3 text-ink-900 shadow-lg">
-              <p className="m-0 text-[0.7rem] font-semibold text-slate-500">مبلغ بدهی فعلی</p>
-              <p
-                className={`num m-0 mt-0.5 text-[1.45rem] font-extrabold ${
-                  (reading?.debtAmount ?? 0) > 0 ? "text-rose-600" : "text-emerald-600"
-                }`}
-              >
-                {reading ? formatToman(reading.debtAmount) : "—"}
+              <p className="m-0 text-[0.7rem] font-semibold text-slate-500">
+                {debtState === "debtor" ? "مبلغ قابل پرداخت (بدهی فعلی)" : "مبلغ بدهی"}
               </p>
+              {debtState === "debtor" && reading ? (
+                <p className="num m-0 mt-0.5 text-[1.45rem] font-extrabold text-rose-600">
+                  {formatToman(reading.debtAmount)}
+                </p>
+              ) : debtState === "clear" ? (
+                <p className="num m-0 mt-0.5 text-[1.45rem] font-extrabold text-emerald-600">بدون بدهی</p>
+              ) : (
+                <p className="m-0 mt-0.5 text-[1.05rem] font-extrabold text-slate-400">مبلغ نامشخص</p>
+              )}
+              {debtState === "unknown" ? (
+                <p className="m-0 mt-0.5 text-[0.62rem] leading-4 text-slate-400">
+                  استعلام دقیق برای نمایش مبلغ لازم است
+                </p>
+              ) : null}
               <div className="mt-1.5">
                 {reading ? <BillStatusChip status={reading.billStatus} /> : <span className="chip border border-slate-200 bg-slate-50 text-slate-500">استعلام نشده</span>}
               </div>
@@ -204,6 +222,7 @@ export default function MeterDetailPage() {
           </p>
           <p className="num m-0 mt-1 text-[0.68rem] text-slate-400">
             قرائت قبلی: {reading ? formatNumber(reading.readingPrevious) : "—"}
+            {reading?.demandKw ? ` • دیماند: ${formatNumber(reading.demandKw)} kW` : ""}
           </p>
         </div>
         <div className="surface p-4">
@@ -231,6 +250,8 @@ export default function MeterDetailPage() {
           </p>
         </div>
       </section>
+
+      <LiveReadingPanel meter={meter} />
 
       <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
         <ConsumptionSummary meter={meter} onUpdated={() => void reload()} />
@@ -281,6 +302,16 @@ export default function MeterDetailPage() {
                 value={<span className="num ltr">{reading?.paymentId ? toPersianDigits(reading.paymentId) : "—"}</span>}
               />
               <InfoRow label="دوره قبض" value={reading?.periodLabel || "—"} />
+              <InfoRow
+                label="دیماند ثبت‌شده"
+                value={
+                  reading?.demandKw ? (
+                    <span className="num">{formatNumber(reading.demandKw)} kW</span>
+                  ) : (
+                    <span className="text-slate-400">از سرویس ارسال نشده</span>
+                  )
+                }
+              />
               <InfoRow label="وضعیت قبض" value={reading ? <BillStatusChip status={reading.billStatus} /> : "—"} />
               <InfoRow label="تاریخ صدور" value={formatJalaliDate(reading?.issueDate)} />
               <InfoRow label="مهلت پرداخت" value={formatJalaliDate(reading?.dueDate)} />
