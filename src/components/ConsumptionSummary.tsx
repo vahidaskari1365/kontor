@@ -92,7 +92,7 @@ export function ConsumptionSummary({
             push(
               "info",
               "قبض دورهٔ قبل پیدا نشد",
-              "قبض دیگری از این اشتراک در فهرست قبوض حساب برق من نیست. حساب را متصل و قبوض را همگام‌سازی کنید تا سابقهٔ کامل‌تر در دسترس باشد.",
+              "فهرست دوره‌های قبلی فقط از حساب برق من خوانده می‌شود؛ درگاه عمومی (پیشخوان) فقط قرائت آخر کنتور را می‌دهد. قرائت کنتور در کارت پایین همین صفحه همیشه بدون اتصال در دسترس است.",
             );
           } else {
             push(
@@ -154,11 +154,18 @@ export function ConsumptionSummary({
             مصرف دورهٔ جاری
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
-            {stats.current ? formatKwh(stats.current.consumptionKwh) : meter.reading ? formatKwh(meter.reading.consumptionKwh) : "—"}
+            {stats.current && stats.current.consumptionKwh > 0
+              ? formatKwh(stats.current.consumptionKwh)
+              : meter.reading && meter.reading.consumptionKwh > 0
+                ? formatKwh(meter.reading.consumptionKwh)
+                : "—"}
           </p>
           <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
-            دورهٔ قبل: {stats.previous ? formatNumber(stats.previous.consumptionKwh) : "—"}
-            {stats.current?.days ? ` • ${formatNumber(stats.current.days)} روز` : ""}
+            {stats.previous && stats.previous.consumptionKwh > 0
+              ? `دورهٔ قبل: ${formatNumber(stats.previous.consumptionKwh)}`
+              : stats.current?.days
+                ? `${formatNumber(stats.current.days)} روز از قرائت گذشته`
+                : "مصرف واقعی از برق من یا ثبت دستی می‌آید"}
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
@@ -195,11 +202,12 @@ export function ConsumptionSummary({
             میانگین مصرف ماهانه
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
-            {stats.count ? formatKwh(stats.average) : "—"}
+            {stats.count && stats.average > 0 ? formatKwh(stats.average) : "—"}
           </p>
           <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
-            بر اساس {formatNumber(stats.count)} دوره
-            {stats.currentDailyAvg !== null ? ` • روزانه: ${formatNumber(stats.currentDailyAvg)} kWh` : ""}
+            {stats.count && stats.average > 0
+              ? `بر اساس ${formatNumber(stats.count)} دوره`
+              : "با دادهٔ دوره‌ها محاسبه می‌شود"}
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
@@ -228,10 +236,10 @@ export function ConsumptionSummary({
             پرمصرف‌ترین دوره
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
-            {stats.peak ? formatKwh(stats.peak.consumptionKwh) : "—"}
+            {stats.peak && stats.peak.consumptionKwh > 0 ? formatKwh(stats.peak.consumptionKwh) : "—"}
           </p>
           <p className="m-0 mt-0.5 truncate text-[0.66rem] text-slate-400">
-            {stats.peak ? stats.peak.period : "—"}
+            {stats.peak && stats.peak.consumptionKwh > 0 ? stats.peak.period : "دوره‌ای با مصرف ثبت‌شده نیست"}
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
@@ -284,8 +292,10 @@ export function ConsumptionSummary({
 
       {stats.count <= 1 && !fetching ? (
         <p className="m-0 mt-3 text-[0.7rem] leading-5 text-slate-400">
-          برای دیدن مصرف ماه‌های قبل، حساب برق من را در تنظیمات متصل و قبوض را همگام‌سازی کنید؛ همهٔ دوره‌های موجود
-          خودکار در همین جدول نمایش داده می‌شود. از این به بعد نیز با هر استعلام، سابقهٔ مصرف در همین مرورگر انباشته می‌شود.
+          سابقهٔ دوره‌های قبل فقط از فهرست قبض حساب برق من خوانده می‌شود؛ درگاه‌های عمومی (پیشخوان) فقط قرائت آخر
+          کنتور را می‌دهند. در عوض، با «ثبت دستی مبلغ و مصرف» می‌توانید دوره‌های قبلی را از روی قبض کاغذی یا
+          پیامکی وارد کنید — همهٔ دوره‌ها همین‌جا انباشته می‌شود و نمودار، میانگین و پرمصرف‌ترین دوره از همان
+          داده ساخته می‌شود.
         </p>
       ) : null}
 

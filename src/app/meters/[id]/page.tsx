@@ -207,10 +207,12 @@ export default function MeterDetailPage() {
             مصرف دوره جاری
           </p>
           <p className="num m-0 mt-1.5 text-[1.2rem] font-extrabold text-ink-900">
-            {reading ? formatKwh(reading.consumptionKwh) : "—"}
+            {reading && reading.consumptionKwh > 0 ? formatKwh(reading.consumptionKwh) : "—"}
           </p>
           <p className="num m-0 mt-1 text-[0.68rem] text-slate-400">
-            دوره قبل: {reading ? formatNumber(reading.previousConsumptionKwh) : "—"}
+            {reading && reading.previousConsumptionKwh > 0
+              ? `دوره قبل: ${formatNumber(reading.previousConsumptionKwh)}`
+              : "مصرف واقعی فقط از برق من یا ثبت دستی می‌آید"}
           </p>
         </div>
         <div className="surface p-4">
@@ -219,10 +221,12 @@ export default function MeterDetailPage() {
             قرائت کنتور
           </p>
           <p className="num m-0 mt-1.5 text-[1.2rem] font-extrabold text-ink-900">
-            {reading ? formatNumber(reading.readingCurrent) : "—"}
+            {reading && reading.readingCurrent > 0 ? formatNumber(reading.readingCurrent) : "—"}
           </p>
           <p className="num m-0 mt-1 text-[0.68rem] text-slate-400">
-            قرائت قبلی: {reading ? formatNumber(reading.readingPrevious) : "—"}
+            {reading && reading.readingPrevious > 0
+              ? `قرائت قبلی: ${formatNumber(reading.readingPrevious)}`
+              : "جمع شمارنده‌های کنتور — در کارت قرائت زیر تفکیک شده"}
             {reading?.demandKw ? ` • دیماند: ${formatNumber(reading.demandKw)} kW` : ""}
           </p>
         </div>
@@ -232,10 +236,10 @@ export default function MeterDetailPage() {
             پرداخت‌شده این دوره
           </p>
           <p className="num m-0 mt-1.5 text-[1.2rem] font-extrabold text-ink-900">
-            {reading ? formatToman(reading.paidAmount) : "—"}
+            {reading && reading.paidAmount > 0 ? formatToman(reading.paidAmount) : "—"}
           </p>
           <p className="m-0 mt-1 text-[0.68rem] text-slate-400">
-            آخرین پرداخت: {formatJalaliDate(reading?.lastPaymentAt)}
+            آخرین پرداخت: {reading && reading.lastPaymentAt ? formatJalaliDate(reading.lastPaymentAt) : "—"}
           </p>
         </div>
         <div className="surface p-4">
@@ -244,10 +248,13 @@ export default function MeterDetailPage() {
             مهلت پرداخت
           </p>
           <p className="num m-0 mt-1.5 text-[1.05rem] font-extrabold text-ink-900">
-            {formatJalaliDate(reading?.dueDate)}
+            {reading?.dueDate ? formatJalaliDate(reading.dueDate) : "—"}
           </p>
           <p className="m-0 mt-1 text-[0.68rem] text-slate-400">
-            تاریخ قرائت: {formatJalaliDate(reading?.lastReadingAt)}
+            {reading?.dueDate
+              ? "مهلت واقعی از برق من"
+              : "مهلت فقط از برق من می‌آید"}
+            {reading?.lastReadingAt ? ` • تاریخ قرائت: ${formatJalaliDate(reading.lastReadingAt)}` : ""}
           </p>
         </div>
       </section>
@@ -326,7 +333,7 @@ export default function MeterDetailPage() {
           <div>
             <h2 className="m-0 text-[0.98rem] font-extrabold text-ink-900">تاریخچه استعلام‌ها</h2>
             <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
-              هر بار استعلام، یک نسخه از اطلاعات بدهی و مصرف در همین مرورگر ذخیره می‌شود.
+              هر بار استعلام، یک نسخه از اطلاعات بدهی و مصرف در همین مرورگر ذخیره می‌شود؛ صفر یعنی آن مقدار در آن استعلام از سرویس نیامده.
             </p>
           </div>
           <span className="chip border border-slate-200 bg-slate-50 text-slate-500">

@@ -392,8 +392,8 @@ export function Dashboard() {
         />
         <StatCard
           label="مصرف دوره جاری"
-          value={formatKwh(summary.totalConsumption)}
-          hint="مجموع مصرف همه کنتورها"
+          value={summary.totalConsumption > 0 ? formatKwh(summary.totalConsumption) : "—"}
+          hint={summary.totalConsumption > 0 ? "مجموع مصرف همه کنتورها" : "مصرف واقعی از برق من یا ثبت دستی می‌آید"}
           icon={<Gauge className="size-5" />}
           tone="sky"
         />

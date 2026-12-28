@@ -80,11 +80,12 @@ export function LiveReadingPanel({ meter }: { meter: MeterDTO }) {
         <div>
           <h2 className="m-0 flex items-center gap-1.5 text-[0.98rem] font-extrabold text-ink-900">
             <Activity className="size-4 text-emerald-500" />
-            قرائت زندهٔ کنتور
+            قرائت کنتور — شمارندهٔ واقعی (بدون اتصال به برق من)
           </h2>
-          <p className="m-0 mt-1 text-[0.72rem] text-slate-500">
-            شمارندهٔ واقعی کنتور و مصرف پس از آخرین قرائت — خوانده‌شده لحظه‌ای از پیشخوان برق
-            {live?.fetchedAt ? ` • آخرین به‌روزرسانی: ${formatJalaliDate(live.fetchedAt)}` : ""}
+          <p className="m-0 mt-1 text-[0.72rem] leading-5 text-slate-500">
+            شمارندهٔ کنتور همان عددی است که الان روی صفحهٔ کنتور برق شما دیده می‌شود — همان ستون «قرائت» در
+            قبض کاغذی. مصرف واقعی هر دوره = اختلاف دو شمارندهٔ متوالی × ضریب کنتور.
+            {live?.fetchedAt ? ` آخرین به‌روزرسانی: ${formatJalaliDate(live.fetchedAt)}` : ""}
           </p>
         </div>
         <button
@@ -126,7 +127,7 @@ export function LiveReadingPanel({ meter }: { meter: MeterDTO }) {
             <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3">
               <p className="m-0 flex items-center gap-1.5 text-[0.7rem] text-slate-500">
                 <Gauge className="size-3.5 text-emerald-500" />
-                شمارندهٔ کنتور (مجموع)
+                جمع شمارنده‌ها (معمولی + اوج + کم‌باری)
               </p>
               <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
                 {formatNumber(live.registerTotal)}
@@ -184,24 +185,24 @@ export function LiveReadingPanel({ meter }: { meter: MeterDTO }) {
             </span>
             {live.serialNumber ? (
               <span className="num ltr">
-                شماره بدنه: {toPersianDigits(live.serialNumber)}
+                شماره بدنه کنتور: {toPersianDigits(live.serialNumber)}
               </span>
             ) : null}
             {live.customerName ? (
               <span className="flex items-center gap-1">
                 <MapPin className="size-3.5 text-slate-400" />
-                {live.customerName}
+                نام مشترک: {live.customerName}
               </span>
             ) : null}
             <span className="num ltr">
-              شمارنده: معمولی {formatNumber(live.registers.normal)} • اوج {formatNumber(live.registers.peak)} • کم‌باری{" "}
+              شمارندهٔ معمولی: {formatNumber(live.registers.normal)} • اوج: {formatNumber(live.registers.peak)} • کم‌باری: {" "}
               {formatNumber(live.registers.low)}
             </span>
             {factor ? (
-              <span className="num ltr">ضریب کنتور: {toPersianDigits(String(factor))}</span>
+              <span className="num ltr">ضریب کنتور: {toPersianDigits(String(factor))} — مصرف واقعی = اختلاف شمارنده × این عدد</span>
             ) : null}
             {live.digitNumber ? (
-              <span className="num ltr">تعداد رقم: {toPersianDigits(String(live.digitNumber))}</span>
+              <span className="num ltr">تعداد رقم کنتور: {toPersianDigits(String(live.digitNumber))}</span>
             ) : null}
           </div>
         </>

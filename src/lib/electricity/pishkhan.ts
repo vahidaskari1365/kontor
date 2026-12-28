@@ -232,8 +232,10 @@ export function mapLastReadToSnapshot(input: {
     readingPrevious: 0,
     periodLabel: periodLabelFromJalali(lastRead.last_read_date),
     billStatus: "unpaid",
-    issueDate: iso(lastReadDate),
-    dueDate: iso(lastReadDate),
+    /* مهلت پرداخت و تاریخ صدور در مسیر پیشخوان در دسترس نیست — رشتهٔ خالی یعنی «معلوم نیست»
+       (در saveSnapshot به null نگاشت می‌شود تا به‌جای عدد ساختگی، «—» نمایش داده شود) */
+    issueDate: "",
+    dueDate: "",
     lastReadingAt: iso(lastReadDate),
     lastPaymentAt: null,
     history: [],

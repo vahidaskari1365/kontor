@@ -1279,8 +1279,8 @@ async function saveSnapshot(meterId: number, snapshot: import("@/lib/types").Met
       ? (previousReading?.periodLabel ?? snapshot.periodLabel ?? null)
       : snapshot.periodLabel || null,
     billStatus: degraded ? (previousReading?.billStatus ?? snapshot.billStatus) : snapshot.billStatus,
-    issueDate: degraded ? (previousReading?.issueDate ?? snapshot.issueDate ?? null) : snapshot.issueDate || null,
-    dueDate: degraded ? (previousReading?.dueDate ?? snapshot.dueDate ?? null) : snapshot.dueDate || null,
+    issueDate: degraded ? (previousReading?.issueDate || snapshot.issueDate || null) : snapshot.issueDate || null,
+    dueDate: degraded ? (previousReading?.dueDate || snapshot.dueDate || null) : snapshot.dueDate || null,
     lastReadingAt: degraded
       ? (snapshot.lastReadingAt ?? previousReading?.lastReadingAt ?? null)
       : snapshot.lastReadingAt || null,
