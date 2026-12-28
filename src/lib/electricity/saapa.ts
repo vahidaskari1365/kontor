@@ -192,6 +192,30 @@ export async function fetchPowerBill(
   proxyUrl?: string,
 ): Promise<SaapaPowerBill> {
   const id = assertBillIdentifier(billIdentifier);
+  try {
+    return await fetchPowerBillById(id, token, baseUrl, proxyUrl);
+  } catch (error) {
+    /* شناسهٔ بیشتر از ۱۳ رقم که سرویس نمی‌شناسد — امتحان با شناسهٔ ۱۳ رقمیِ
+       همان اشتراک (۷ رقم اول مشترک است). سناریوی واقعی: شناسهٔ «باغ ۱» کاربر
+       یک رقم اضافه تایپ شده و شناسهٔ واقعی همان کنتور ۱۳ رقمی است؛ پاسخ با
+       bill_identifier واقعی خودش برمی‌گردد پس نگاشت و اتصال به کنتور درست است. */
+    if (id.length > 13) {
+      try {
+        return await fetchPowerBillById(id.slice(0, 13), token, baseUrl, proxyUrl);
+      } catch {
+        /* خطای شناسهٔ اصلی معنادارتر است */
+      }
+    }
+    throw error;
+  }
+}
+
+async function fetchPowerBillById(
+  id: string,
+  token?: string,
+  baseUrl?: string,
+  proxyUrl?: string,
+): Promise<SaapaPowerBill> {
   const endpoint = { method: "POST" as const, body: { bill_identifier: id } };
 
   if (token) {

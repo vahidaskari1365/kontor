@@ -21,6 +21,9 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "server-only": [
+        "./scripts/stubs/server-only.ts"
       ]
     },
     "plugins": [

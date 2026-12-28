@@ -109,9 +109,37 @@ export async function fetchLastReadData(
 ): Promise<SaapaLastRead> {
   const id = toEnglishDigits(billIdentifier).replace(/[^0-9]/g, "");
   if (!id) throw new Error("شناسه قبض نامعتبر است.");
-  const data = await callPishkhan<SaapaLastRead>("/api/sale/GetLastReadData", { bill_identifier: id }, baseUrl, proxyUrl);
-  if (!data) throw new Error("اطلاعات قرائت از پیشخوان ساپا دریافت نشد.");
-  return data;
+  const read = async (identifier: string): Promise<SaapaLastRead> => {
+    const data = await callPishkhan<SaapaLastRead>("/api/sale/GetLastReadData", { bill_identifier: identifier }, baseUrl, proxyUrl);
+    if (!data) throw new Error("اطلاعات قرائت از پیشخوان ساپا دریافت نشد.");
+    return data;
+  };
+  /* پیشخوان گاهی به‌صورت گذرا ۴۰۰ می‌دهد — یک بار دیگر با فاصلهٔ کوتاه امتحان می‌شود */
+  const readWithRetry = async (identifier: string): Promise<SaapaLastRead> => {
+    try {
+      return await read(identifier);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      return await read(identifier);
+    }
+  };
+  try {
+    return await readWithRetry(id);
+  } catch (error) {
+    /* شناسهٔ بیشتر از ۱۳ رقم که پیشخوان نمی‌شناسد — امتحان با شناسهٔ ۱۳ رقمیِ
+       همان اشتراک (۷ رقم اول مشترک است). سناریوی واقعی: شناسهٔ «باغ ۱» کاربر
+       یک رقم اضافه تایپ شده و شناسهٔ واقعی همان کنتور ۱۳ رقمی است؛ شمارندهٔ
+       کنتور در همهٔ دوره‌های یک اشتراک تجمعی و یکسان است پس داده درست همان
+       کنتور است. */
+    if (id.length > 13) {
+      try {
+        return await readWithRetry(id.slice(0, 13));
+      } catch {
+        /* خطای شناسهٔ اصلی معنادارتر است */
+      }
+    }
+    throw error;
+  }
 }
 
 /**

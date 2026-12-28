@@ -160,6 +160,7 @@ async function runAll(): Promise<void> {
 const shared = await import("../src/lib/electricity/saapa-shared");
 const format = await import("../src/lib/format");
 const store = await import("../src/lib/store");
+const localDb = await import("../src/lib/local-db");
 
 addRoute("api:config", (url) => url.startsWith("/api/config"), () => jsonResponse({ providerMode: "live" }));
 
@@ -199,6 +200,42 @@ const powerBillStats = addRoute(
     return powerBillPlanner(String(body.bill_identifier ?? ""));
   },
 );
+
+const liveStats = addRoute(
+  "api:live",
+  (url) => url.startsWith("/api/live"),
+  async (url, init) => {
+    let billIdentifier = "";
+    try {
+      const body = JSON.parse(String(init.body ?? "{}")) as { billIdentifier?: string };
+      billIdentifier = String(body.billIdentifier ?? "");
+    } catch {
+      /* مسیر جایگزین GET — بدون بدنه */
+    }
+    if (!billIdentifier) {
+      const m = url.match(/billIdentifier=(\d+)/);
+      billIdentifier = m?.[1] ?? "";
+    }
+    return jsonResponse({
+      live: {
+        billIdentifier,
+        serialNumber: "SERLIVE",
+        customerName: "کاربر نمونه",
+        lastReadDate: "۱۴۰۵/۱۰/۰۱",
+        lastReadIso: "2027-03-21T00:00:00.000Z",
+        registers: { normal: 1250, peak: 0, low: 0 },
+        registerTotal: 1250,
+        adjustmentFactor: 1,
+        digitNumber: 5,
+        days: 12,
+        counterType: 1,
+        fetchedAt: new Date().toISOString(),
+      },
+      providerMode: "public",
+    });
+  },
+);
+void liveStats;
 
 /* ---------------- توابع محض: قالب و شناسه ---------------- */
 
@@ -265,13 +302,14 @@ test("ساپا: اعتبارسنجی موبایل و کد تأیید", () => {
 });
 
 test("ساپا: mapSaapaBillToSnapshot نگاشت کامل (ریال→تومان، وضعیت، دوره، فاز)", () => {
-  const snapshot = shared.mapSaapaBillToSnapshot({
+  /* پرداخت‌شدهٔ بی‌بدهی: بدهی صفر → مبلغ پرداخت دقیق و وضعیت سبز */
+  const paid = shared.mapSaapaBillToSnapshot({
     billIdentifier: "1234567890123",
     identifierType: "bill",
     identifier: "1234567890123",
     powerBill: powerBill({
       bill_identifier: "1234567890123",
-      total_bill_debt: 1234560,
+      total_bill_debt: 0,
       total_use: 321,
       ispaid: true,
       gross_amount: 9876540,
@@ -281,15 +319,33 @@ test("ساپا: mapSaapaBillToSnapshot نگاشت کامل (ریال→توما�
       last_read_date: "1404/07/15",
     }) as never,
   });
-  assert.equal(snapshot.billId, "1234567890123");
-  assert.equal(snapshot.meterNumber, "SER777");
-  assert.equal(snapshot.debtAmount, 123456);
-  assert.equal(snapshot.paidAmount, 987654);
-  assert.equal(snapshot.consumptionKwh, 321);
-  assert.equal(snapshot.billStatus, "paid");
-  assert.equal(snapshot.periodLabel, "مهر 1404");
-  assert.ok(snapshot.phase.includes("سه‌فاز"));
-  assert.equal(snapshot.readingCurrent, 1100);
+  assert.equal(paid.billId, "1234567890123");
+  assert.equal(paid.meterNumber, "SER777");
+  assert.equal(paid.debtAmount, 0);
+  assert.equal(paid.paidAmount, 987654);
+  assert.equal(paid.consumptionKwh, 321);
+  assert.equal(paid.billStatus, "paid");
+  assert.equal(paid.periodLabel, "مهر 1404");
+  assert.ok(paid.phase.includes("سه‌فاز"));
+  assert.equal(paid.readingCurrent, 1100);
+
+  /* بدهکار: بدهی مثبت بر پرچم پرداخت مقدم است — مبلغ باید دقیق نشان داده شود
+     (رفع اشکال «مبلغ رو نمیداد که این بده») */
+  const debtor = shared.mapSaapaBillToSnapshot({
+    billIdentifier: "1234567890123",
+    identifierType: "bill",
+    identifier: "1234567890123",
+    powerBill: powerBill({
+      bill_identifier: "1234567890123",
+      total_bill_debt: 1234560,
+      ispaid: true,
+      gross_amount: 9876540,
+      payment_dead_line: "1406/01/01",
+    }) as never,
+  });
+  assert.equal(debtor.debtAmount, 123456, "مبلغ بدهکار باید دقیق و بر حسب تومان باشد");
+  assert.equal(debtor.paidAmount, 0, "با بدهی واقعی نباید مبلغ پرداخت نمایش داده شود");
+  assert.notEqual(debtor.billStatus, "paid", "قبض بدهکار نباید سبز (پرداخت‌شده) شود");
 });
 
 test("ساپا: قبض پرداخت‌نشدهٔ گذشته از مهلت = معوق", () => {
@@ -311,6 +367,53 @@ test("ساپا: قبض پرداخت‌نشدهٔ گذشته از مهلت = مع
 test("ساپا: خطای نشست منقضی (کد ۵۶۱) پیام راهنما می‌دهد", () => {
   const message = shared.readError({ error: [{ ErrorCode: 561, ErrorMsg: "token" }] }, 200);
   assert.ok(message.includes("منقضی"));
+});
+
+test("شناسهٔ ۱۴ رقمی باغ ۱ — پیشخوان با شناسهٔ واقعی ۱۳ رقمی همان اشتراک جبران می‌شود", async () => {
+  resetNetwork();
+  const seen: string[] = [];
+  addRoute(
+    "pishkhan:GetLastReadData",
+    (url) => url.includes("/api/sale/GetLastReadData"),
+    async (_url, init) => {
+      const body = JSON.parse(String(init.body ?? "{}")) as { bill_identifier?: string };
+      const id = String(body.bill_identifier ?? "");
+      seen.push(id);
+      if (id !== "6666815406222") {
+        /* پیشخوان شناسهٔ ۱۴ رقمی و شناسه‌های ناشناخته را نمی‌شناسد (سناریوی واقعی باغ ۱) */
+        return jsonResponse({ status: 400, message: "شناسه قبض یافت نشد" }, 400);
+      }
+      return jsonResponse({
+        status: 200,
+        data: {
+          bill_identifier: id,
+          last_read_date: "1405/09/01",
+          normal: 21916.53,
+          peak: 6304.99,
+          low: 11820.02,
+          adjustment_factor: 60,
+          digit_number: 6,
+          days: 36,
+          customer_name: "واحدکشاورزي شهيدبهشتي",
+          serial_number: "11049611067598",
+        },
+      });
+    },
+  );
+  const { fetchLastReadData } = await import("../src/lib/electricity/pishkhan");
+  const lastRead = await fetchLastReadData("66668154062222");
+  assert.deepEqual(
+    seen,
+    ["66668154062222", "66668154062222", "6666815406222"],
+    "اول شناسهٔ اصلی با یک تلاش مجدد گذرا، سپس شناسهٔ واقعی ۱۳ رقمی",
+  );
+  assert.equal(lastRead.normal, 21916.53);
+  assert.equal(lastRead.adjustment_factor, 60);
+
+  /* شناسهٔ ۱۳ رقمی ناشناخته — بدون جبران، خطای صادقانه */
+  const beforeUnknown = seen.length;
+  await assert.rejects(() => fetchLastReadData("2100000000001"), /شناسه قبض یافت نشد/);
+  assert.deepEqual(seen.slice(beforeUnknown), ["2100000000001", "2100000000001"], "شناسهٔ ناشناخته فقط تلاش مجدد می‌شود نه جبران");
 });
 
 /* ---------------- استعلام سریع: مسابقهٔ دو مسیر ---------------- */
@@ -363,6 +466,31 @@ test("استعلام: دادهٔ جزئی سرور فقط تا مهلت ۳ ثا�
   assert.equal((await store.getStoredSettings()).preferDirect, false, "در این مسیر مستقیم یاد گرفته نمی‌شود");
   powerBillPlanner = () => jsonResponse({ status: 500, message: "پاسخی تعریف نشده" }, 500);
   resetNetwork();
+});
+
+/* ---------------- کنتورهای پایهٔ کاربر ---------------- */
+
+const SEED_FLAG = "seed-meters-applied";
+const SEED_IDS = ["6666854206222", "6666815106229", "66668154062222", "6666816506220"];
+
+test("کنتورهای پایهٔ کاربر — ثبت یک‌بار در نخستین باز شدن با نام‌های داده‌شده", async () => {
+  await localDb.kvDelete(SEED_FLAG);
+  const first = await store.fetchMeterList();
+  const seeded = first.meters.filter((m) => SEED_IDS.includes(m.identifier));
+  assert.equal(seeded.length, 4, "۵ شناسهٔ کاربر با شناسهٔ تکراری باید ۴ کنتور بسازد");
+  const bagh = seeded.find((m) => m.identifier === "66668154062222");
+  assert.ok(bagh, "شناسهٔ ۱۴ رقمی «باغ 1» باید دقیقاً ثبت شود");
+  assert.equal(bagh?.label, "باغ 1");
+  const combined = seeded.find((m) => m.identifier === "6666816506220");
+  assert.equal(combined?.label, "کمپ دیلم تعمیرگاه / دیلم", "شناسهٔ تکراری کاربر فقط یک ردیف با نام ترکیبی");
+  const again = await store.fetchMeterList();
+  assert.equal(
+    again.meters.filter((m) => SEED_IDS.includes(m.identifier)).length,
+    4,
+    "باز شدن دوبارهٔ داشبورد نباید ردیف تکراری بسازد",
+  );
+  /* پاک‌سازی برای تست‌های بعدی؛ پرچم می‌ماند تا در استعلام گروهی بذر دوباره کاشته نشود */
+  await localDb.deleteMeterRows(seeded.map((m) => m.id));
 });
 
 /* ---------------- استعلام گروهی ۳۰۰ کنتور ---------------- */

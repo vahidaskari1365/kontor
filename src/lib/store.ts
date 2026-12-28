@@ -700,7 +700,7 @@ const SEED_METERS_FLAG = "seed-meters-applied";
 const SEED_METERS: { identifier: string; label: string; groupName: string }[] = [
   { identifier: "6666854206222", label: "کمپ بی سی - ساختمان اداری تعمیرگاه", groupName: "کمپ بی سی" },
   { identifier: "6666815106229", label: "کمپ دیلم ذرت خشک کنی", groupName: "کمپ دیلم" },
-  { identifier: "6666815406222", label: "باغ 1", groupName: "باغ" },
+  { identifier: "66668154062222", label: "باغ 1", groupName: "باغ" },
   { identifier: "6666816506220", label: "کمپ دیلم تعمیرگاه / دیلم", groupName: "کمپ دیلم" },
 ];
 
