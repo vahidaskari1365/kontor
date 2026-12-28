@@ -8,7 +8,6 @@ import {
   CircleDollarSign,
   Download,
   FileSpreadsheet,
-  ShieldCheck,
   Gauge,
   Layers,
   Loader2,
@@ -471,12 +470,13 @@ export function Dashboard() {
             <span>
               <strong className="font-extrabold">حالت آزمایشی فعال است — اعداد واقعی نیستند.</strong> نام مشترک،
               استان، تعرفه، بدهی و مصرف در این حالت توسط نرم‌افزار ساخته می‌شوند و هیچ استعلامی از برق من انجام
-              نمی‌شود. برای دیدن اطلاعات واقعی، حالت را به «اتصال حساب برق من» تغییر دهید.
+              نمی‌شود. برای دیدن اطلاعات واقعی، در تنظیمات حالت «استعلام با شناسه قبض» را انتخاب کنید — بدون
+              نیاز به اتصال حساب برق من.
             </span>
           </p>
           <Link href="/settings" className="btn btn-dark shrink-0">
             <Server className="size-4" />
-            اتصال حساب برق من
+            تغییر حالت در تنظیمات
             <ArrowLeft className="size-4" />
           </Link>
         </div>
@@ -497,18 +497,19 @@ export function Dashboard() {
           </Link>
         </div>
       ) : (
-        <div className="flex flex-col gap-2 rounded-2xl border border-sky-300 bg-sky-50 px-4 py-3 text-sky-900 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-emerald-900 sm:flex-row sm:items-center sm:justify-between">
           <p className="m-0 flex items-start gap-2 text-[0.78rem] leading-6">
-            <ShieldCheck className="mt-1 size-4 shrink-0 text-sky-600" />
+            <BadgeCheck className="mt-1 size-4 shrink-0 text-emerald-600" />
             <span>
-              <strong className="font-extrabold">حساب برق من متصل نیست.</strong> سامانه برق من بدون احراز هویت،
-              بدهی و مصرف قبض را در اختیار نمی‌گذارد؛ بنابراین دکمه به‌روزرسانی تا اتصال حساب، خطای واقعی سرویس
-              را نشان می‌دهد و هیچ عددی از خودش نمی‌سازد.
+              <strong className="font-extrabold">برای استفاده از برنامه به هیچ اتصالی نیاز نیست.</strong> با
+              «شناسه قبض» (۱۳ رقم روی قبض کاغذی یا پیامکی) بدهی، مصرف و مهلت پرداخت واقعی هر کنتور بدون ورود به
+              برق من استعلام می‌شود. اتصال حساب برق من کاملاً اختیاری است و فقط برای افزودن خودکار همهٔ قبوض
+              به‌کار می‌رود؛ اگر به برق من دسترسی ندارید، نیازی به آن نیست.
             </span>
           </p>
-          <Link href="/settings" className="btn btn-primary shrink-0">
-            <ShieldCheck className="size-4" />
-            ورود با شماره موبایل
+          <Link href="/settings" className="btn btn-ghost shrink-0">
+            <Server className="size-4" />
+            تنظیمات
             <ArrowLeft className="size-4" />
           </Link>
         </div>

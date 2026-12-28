@@ -161,7 +161,7 @@ export function ProviderConnection({
       onStatusChange?.(nextStatus);
       setStep("mobile");
       setMobile("");
-      push("info", "اتصال حساب قطع شد", "برای استعلام واقعی دوباره وارد شوید.");
+      push("info", "اتصال حساب قطع شد", "استعلام با شناسه قبض همچنان بدون اتصال کار می‌کند.");
     } catch (logoutError) {
       push("error", "قطع اتصال ناموفق بود", logoutError instanceof Error ? logoutError.message : undefined);
     } finally {
@@ -198,6 +198,16 @@ export function ProviderConnection({
 
         <div className="p-4 sm:p-5">
           {step !== "connected" ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3 text-[0.76rem] leading-6 text-emerald-900">
+                <p className="m-0 flex items-start gap-1.5 font-bold">
+                  <BadgeCheck className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+                  اگر نمی‌توانید به برق من وصل شوید یا کد تأیید نمی‌رسد، نیازی به این بخش ندارید — استعلام با
+                  «شناسه قبض» (۱۳ رقم روی قبض کاغذی یا پیامکی) بدون هیچ اتصالی انجام می‌شود و بدهی، مصرف و مهلت
+                  پرداخت واقعی می‌آورد. این بخش فقط برای افزودن خودکار همهٔ قبوض حساب و استعلام با «شماره بدنه»
+                  است.
+                </p>
+              </div>
             <div className="grid gap-4 lg:grid-cols-[1fr_1.05fr]">
               <div className="rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="mb-3 flex items-center gap-1.5 text-[0.82rem] font-bold text-ink-900">
@@ -301,8 +311,8 @@ export function ProviderConnection({
                   </li>
                 </ul>
                 <p className="m-0 mt-2 rounded-lg bg-white/70 p-2 text-[0.72rem]">
-                  بدون احراز هویت، سامانه برق من اطلاعات قبض شخصی نمی‌دهد؛ به همین دلیل نرم‌افزار تا زمانی که
-                  حساب خود را وصل نکنید هیچ عدد واقعی نشان نمی‌دهد. توکن دسترسی فقط در مرورگر خودتان ذخیره
+                  استعلام با «شناسه قبض» بدون حساب هم انجام می‌شود و بدهی واقعی می‌آورد؛ اتصال حساب فقط برای
+                  افزودن خودکار قبوض و استعلام با شماره بدنه لازم است. توکن دسترسی فقط در مرورگر خودتان ذخیره
                   می‌شود و به هیچ سروری فرستاده نمی‌شود.
                 </p>
                 <p className="m-0 mt-2 text-[0.72rem] opacity-80">
@@ -312,6 +322,7 @@ export function ProviderConnection({
                   بخش «مشخصات سرویس» به یک واسط داخل ایران تنظیم کنید.
                 </p>
               </div>
+            </div>
             </div>
           ) : (
             <div className="space-y-4">
