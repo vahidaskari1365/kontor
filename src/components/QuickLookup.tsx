@@ -85,6 +85,11 @@ export function QuickLookup({
   const [result, setResult] = useState<LookupResult | null>(null);
   const [history, setHistory] = useState<HistoryState>(IDLE_HISTORY);
   const [live, setLive] = useState<LiveState>({ loading: false, data: null, error: null });
+  /* قیمت بدون سرویس — رمزگشایی مبلغ از شناسه پرداخت روی خود قبض */
+  const [payOpen, setPayOpen] = useState(false);
+  const [payValue, setPayValue] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   async function lookup() {
     const validation = validateIdentifier(value);
@@ -124,6 +129,7 @@ export function QuickLookup({
       consumptionKwh: Math.max(0, Math.round(snapshot.consumptionKwh ?? 0)),
       amount: snapshot.debtAmount > 0 ? snapshot.debtAmount : snapshot.paidAmount,
       paid: snapshot.billStatus === "paid",
+      ...(snapshot.readingCurrent > 0 ? { registers: Math.round(snapshot.readingCurrent) } : {}),
       ...(billId ? { billId } : {}),
     };
     const run = async () => {
@@ -210,6 +216,39 @@ export function QuickLookup({
     }
   }
 
+  async function decodePaymentAmount() {
+    if (!result || payBusy) return;
+    setPayBusy(true);
+    setPayError(null);
+    try {
+      const { amountToman } = await store.applyPaymentIdAmount(result.identifier, payValue);
+      pushToast(
+        "success",
+        "مبلغ قبض رمزگشایی و ثبت شد",
+        `${formatToman(amountToman)} — از شناسه پرداخت همان قبض، بدون نیاز به هیچ سرویسی.`,
+      );
+      setPayValue("");
+      setPayOpen(false);
+      /* نتیجهٔ استعلام با مبلغ تازه به‌روز می‌شود — افکت ریز مصرف هم دوباره خوانده می‌شود */
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              snapshot: {
+                ...prev.snapshot,
+                debtAmount: prev.snapshot.debtAmount > 0 ? prev.snapshot.debtAmount : amountToman,
+                paymentId: prev.snapshot.paymentId || payValue,
+              },
+            }
+          : prev,
+      );
+    } catch (payError) {
+      setPayError(payError instanceof Error ? payError.message : "رمزگشایی مبلغ ناموفق بود.");
+    } finally {
+      setPayBusy(false);
+    }
+  }
+
   async function addToList() {
     if (!result) return;
     setAdding(true);
@@ -238,10 +277,16 @@ export function QuickLookup({
     setError(null);
     setHistory(IDLE_HISTORY);
     setLive({ loading: false, data: null, error: null });
+    setPayOpen(false);
+    setPayValue("");
+    setPayError(null);
   }
 
   const snapshot = result?.snapshot;
   const priceState = snapshot ? priceStateOf(snapshot) : "unknown";
+  /* دوره‌های بدون هیچ دادهٔ واقعی (مصرف و مبلغ هر دو نامعلوم) نمایش داده نمی‌شوند —
+     فقط دوره‌هایی که حداقل یکی از دو مقدارشان معلوم است */
+  const visiblePoints = history.points.filter((point) => point.consumptionKwh > 0 || point.amount > 0);
   /* مصرف زندهٔ تخمینی = (شمارندهٔ زنده − شمارندهٔ قبض) × ضریب کنتور */
   const liveConsumption =
     live.data && snapshot && snapshot.readingCurrent > 0
@@ -350,7 +395,8 @@ export function QuickLookup({
           <p className="m-0">
             <strong className="font-bold">داده از مسیر جایگزین (پیشخوان ساپا) دریافت شد:</strong> نام مشترک، شماره
             کنتور و قرائت واقعی است اما «مبلغ بدهی» و «مهلت پرداخت» در این مسیر در دسترس نیست. برای بدهی دقیق،
-            حساب برق من را در تنظیمات متصل کنید یا «پروکسی خروجی» داخل ایران تنظیم کنید.
+            حساب برق من را در تنظیمات متصل کنید، یا شناسه پرداخت روی خود قبض را در کادر «قیمت از روی خود قبض»
+            پایین وارد کنید — مبلغ بدون هیچ سرویسی و بدون هیچ اتصالی رمزگشایی می‌شود.
           </p>
         </div>
       ) : null}
@@ -414,11 +460,64 @@ export function QuickLookup({
                 مصرف {snapshot.periodLabel}
               </p>
               <p className="num m-0 mt-1 text-[1.02rem] font-extrabold text-ink-900">
-                {formatKwh(snapshot.consumptionKwh)}
+                {snapshot.consumptionKwh > 0
+                  ? formatKwh(snapshot.consumptionKwh)
+                  : "—"}
               </p>
-              <p className="m-0 mt-0.5 text-[0.62rem] text-slate-400">مصرف همین دوره بر اساس کیلووات‌ساعت</p>
+              <p className="m-0 mt-0.5 text-[0.62rem] text-slate-400">
+                {snapshot.consumptionKwh > 0
+                  ? "مصرف همین دوره بر اساس کیلووات‌ساعت"
+                  : "مصرف این دوره از مسیر جایگزین نمی‌آید — با هر استعلام بعدی، از اختلاف شمارنده‌ها محاسبه می‌شود"}
+              </p>
             </div>
           </div>
+
+          {/* قیمت بدون سرویس — شناسه پرداخت روی قبض کاغذی/پیامکی همان دوره */}
+          {snapshot.degraded || priceState === "unknown" ? (
+            <div className="mt-2 rounded-xl border border-violet-100 bg-violet-50/50 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <p className="m-0 text-[0.72rem] font-bold text-ink-800">قیمت از روی خود قبض — بدون نیاز به هیچ سرویسی</p>
+                <button
+                  type="button"
+                  onClick={() => setPayOpen((prev) => !prev)}
+                  className="text-[0.66rem] font-semibold text-violet-700 hover:underline"
+                >
+                  {payOpen ? "بستن" : "ورود شناسه پرداخت"}
+                </button>
+              </div>
+              <p className="m-0 mt-1 text-[0.66rem] leading-5 text-slate-500">
+                شناسه پرداخت روی قبض کاغذی یا پیامک همین دوره است؛ مبلغ داخل خودِ شناسه رمزگذاری شده و با
+                رقم کنترل اعتبارسنجی می‌شود — عدد اشتباه ممکن نیست و هیچ اتصالی لازم نیست.
+              </p>
+              {payOpen ? (
+                <div className="mt-2">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      value={payValue}
+                      onChange={(event) => setPayValue(event.target.value)}
+                      inputMode="numeric"
+                      dir="ltr"
+                      placeholder="شناسه پرداخت ۱۳ تا ۱۴ رقمی"
+                      className="field num flex-1 text-left"
+                      aria-label="شناسه پرداخت قبض"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void decodePaymentAmount()}
+                      disabled={payBusy || !payValue.trim()}
+                      className="btn btn-primary sm:w-32"
+                    >
+                      {payBusy ? <Loader2 className="size-4 animate-spin" /> : null}
+                      {payBusy ? "در حال رمزگشایی" : "رمزگشایی مبلغ"}
+                    </button>
+                  </div>
+                  {payError ? (
+                    <p className="m-0 mt-1.5 text-[0.68rem] leading-5 text-rose-700">{payError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* ریز مصرف شناسه — همهٔ دوره‌های موجود در قبوض حساب برق من */}
           <div className="mt-2 rounded-xl border border-slate-200 bg-white p-2.5">
@@ -450,9 +549,9 @@ export function QuickLookup({
               </div>
             ) : null}
 
-            {!history.loading && !history.error && history.points.length ? (
+            {!history.loading && !history.error && visiblePoints.length ? (
               <>
-                <ConsumptionChart points={history.points} compact />
+                <ConsumptionChart points={visiblePoints} compact />
                 <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-slate-100">
                   <table className="w-full min-w-[560px] border-collapse text-[0.72rem]">
                     <thead className="sticky top-0 z-10">
@@ -466,7 +565,7 @@ export function QuickLookup({
                       </tr>
                     </thead>
                     <tbody>
-                      {[...history.points].reverse().map((point, index) => (
+                      {[...visiblePoints].reverse().map((point, index) => (
                         <tr
                           key={`${point.period}-${index}`}
                           className={index === 0 ? "border-t border-slate-100 bg-brand-50/30" : "border-t border-slate-100"}
@@ -505,17 +604,34 @@ export function QuickLookup({
                   </table>
                 </div>
                 <p className="num m-0 mt-1.5 text-[0.64rem] text-slate-400">
-                  {formatNumber(history.points.length)} دوره · {formatNumber(history.fetchedBills)} قبض از برق من خوانده شد
+                  {formatNumber(visiblePoints.length)} دوره · {formatNumber(history.fetchedBills)} قبض از برق من خوانده شد
                   {history.acceptedBills ? ` · ${formatNumber(history.acceptedBills)} قبض معتبر` : ""}
                 </p>
               </>
             ) : null}
 
-            {!history.loading && !history.error && !history.points.length && history.loadedOnce ? (
-              <p className="m-0 px-1 py-2 text-[0.7rem] leading-5 text-slate-400">
-                قبض دورهٔ قبلیِ همین اشتراک در فهرست قبوض حساب برق من پیدا نشد. حساب برق من را متصل و قبوض را
-                همگام‌سازی کنید تا همهٔ دوره‌های قبل این شناسه اینجا نمایش داده شود.
-              </p>
+            {!history.loading && !history.error && !visiblePoints.length && history.loadedOnce ? (
+              <div className="px-1 py-2 text-[0.7rem] leading-5 text-slate-500">
+                <p className="m-0">
+                  دوره‌ای با دادهٔ واقعی پیدا نشد. مبلغ و مصرف دوره‌ها فقط از سرویس برق من می‌آید و آن سرویس به
+                  سرورهای خارج از ایران پاسخ نمی‌دهد؛ مسیر جایگزین (پیشخوان) فقط نام، شماره کنتور و قرائت
+                  لحظه‌ای را می‌دهد. سه راه واقعی برای پر شدن این جدول:
+                </p>
+                <ol className="m-0 mt-1 list-decimal space-y-1 pr-4">
+                  <li>
+                    در تنظیمات، حساب برق من را با IP ایران و بدون VPN متصل کنید — تنها مسیرِ خودکارِ کامل
+                    مبلغ و همهٔ دوره‌ها؛
+                  </li>
+                  <li>
+                    شناسه پرداخت هر قبض را در کادر «قیمت از روی خود قبض» بالا وارد کنید — مبلغ همان دوره
+                    آفلاین رمزگشایی و همین‌جا ثبت می‌شود؛
+                  </li>
+                  <li>
+                    هر استعلام بعدی (حتی ماه‌ها بعد) شمارندهٔ کنتور را ثبت می‌کند و مصرف بین دو استعلام از
+                    اختلاف شمارنده‌ها خودکار در نمودار می‌نشیند.
+                  </li>
+                </ol>
+              </div>
             ) : null}
           </div>
 

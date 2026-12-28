@@ -547,9 +547,17 @@ export function mapSaapaBillToSnapshot(input: {
   const grossRialFinal = isPaid && grossRial <= 0 && decodedRial > 0 ? decodedRial : grossRial;
 
   let billStatus: BillStatus;
-  if (isPaid) billStatus = "paid";
-  else if (dueDate && dueDate.getTime() < Date.now()) billStatus = "overdue";
-  else billStatus = "unpaid";
+  /* بدهی واقعی بر پرچم ispaid مقدم است — پرچم گاهی کهنه می‌ماند و قبض بدهکار
+     هرگز نباید سبز (پرداخت‌شده) نمایش داده شود */
+  if (debtRial > 0) {
+    billStatus = dueDate && dueDate.getTime() < Date.now() ? "overdue" : "unpaid";
+  } else if (isPaid) {
+    billStatus = "paid";
+  } else if (dueDate && dueDate.getTime() < Date.now()) {
+    billStatus = "overdue";
+  } else {
+    billStatus = "unpaid";
+  }
 
   const phaseValue = powerBill.Phase;
   const phase =
@@ -592,7 +600,10 @@ export function mapSaapaBillToSnapshot(input: {
     tariffType: (powerBill.tariff_type_name ?? billListItem?.bill_type_decode ?? "").trim() || "—",
     phase,
     debtAmount: Math.max(0, rialToToman(debtRial)),
-    paidAmount: isPaid ? rialToToman(grossRialFinal) : 0,
+    /* پرچم ispaid گاهی کهنه است — قبضی که بدهی واقعی دارد پرداخت‌نشده است و
+       «مبلغ پرداخت‌شده» نباید از مبلغ کل قبض ساخته شود؛ فقط قبضِ واقعاً تسویه‌شده
+       (بدون بدهی) مبلغ خودش را به‌عنوان پرداخت‌شده نمایش می‌دهد */
+    paidAmount: isPaid && debtRial <= 0 ? rialToToman(grossRialFinal) : 0,
     consumptionKwh,
     previousConsumptionKwh: 0,
     readingCurrent,

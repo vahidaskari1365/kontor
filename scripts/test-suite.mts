@@ -325,7 +325,7 @@ test("ساپا: mapSaapaBillToSnapshot نگاشت کامل (ریال→توما�
   assert.equal(paid.paidAmount, 987654);
   assert.equal(paid.consumptionKwh, 321);
   assert.equal(paid.billStatus, "paid");
-  assert.equal(paid.periodLabel, "مهر 1404");
+  assert.equal(paid.periodLabel, "مهر ۱۴۰۴");
   assert.ok(paid.phase.includes("سه‌فاز"));
   assert.equal(paid.readingCurrent, 1100);
 
@@ -606,7 +606,7 @@ const HIST_PREFIX = "3100001";
 const HIST_CURRENT = `${HIST_PREFIX}000000`; // شناسهٔ کنتور اصلی
 const HIST_METER_SERIAL = "HISTSER";
 
-test("ریز مصرف: یافتن قبض‌های همان اشتراک، سقف ۱۶، ادغام و ذخیرهٔ تاریخچه", async () => {
+test("ریز مصرف: یافتن قبض‌های همان اشتراک، سقف ۱۲۰، ادغام و ذخیرهٔ تاریخچه", async () => {
   const { meter } = await store.upsertMeterRow({
     identifier: HIST_CURRENT,
     identifierType: "bill",
@@ -696,23 +696,23 @@ test("ریز مصرف: یافتن قبض‌های همان اشتراک، سقف
     onProgress: (done, total) => progress.push({ done, total }),
   });
 
-  assert.equal(result.fetchedBills, 16, "سقف ۱۶ قبض باید رعایت شود");
-  assert.equal(result.acceptedBills, 14, "دو قبض (مصرف صفر و اشتراک دیگر) باید رد شوند");
-  assert.equal(result.points.length, 15, "۱۴ نقطهٔ دورکار + ۱ نقطهٔ محلی (دورهٔ جاری)");
+  assert.equal(result.fetchedBills, 21, "سقف ۱۲۰ قبض — همهٔ ۲۰ دورهٔ قبل + خود شناسه خوانده می‌شود");
+  assert.equal(result.acceptedBills, 19, "دو قبض بی‌داده رد شوند (مصرف صفر و شمارهٔ بدنهٔ دیگر)");
+  assert.equal(result.points.length, 19, "۱۸ نقطهٔ دورکار + ۱ نقطهٔ دورهٔ جاری — دوره‌های بی‌داده نمایش داده نمی‌شوند");
 
   /* مرتب‌سازی صعودی بر اساس دورهٔ شمسی و بدون تکرار */
   const keys = result.points.map((p) => format.jalaliPeriodSortKey(p.period));
   for (let i = 1; i < keys.length; i += 1) assert.ok(keys[i] > keys[i - 1], "نقاط باید صعودی مرتب باشند");
   assert.equal(new Set(keys).size, keys.length, "دوره‌ها نباید تکراری باشند");
-  const localPoint = result.points.find((p) => p.period === "مهر 1404" && p.consumptionKwh === 250);
-  assert.ok(localPoint, "دورهٔ جاری محلی باید در ریز مصرف باشد");
+  const localPoint = result.points.find((p) => p.period === "مهر ۱۴۰۴" && p.consumptionKwh === 250);
+  assert.ok(localPoint, "دورهٔ جاری (نتیجهٔ استعلام اولیه) باید در ریز مصرف باشد");
 
-  assert.equal(progress[progress.length - 1]?.done, 16);
-  assert.equal(progress[progress.length - 1]?.total, 16);
+  assert.equal(progress[progress.length - 1]?.done, 20);
+  assert.equal(progress[progress.length - 1]?.total, 20);
 
   /* ذخیرهٔ آفلاین در آخرین استعلام */
   const historyDto = await store.getMeterById(meter.id);
-  assert.equal(historyDto?.reading?.history.length, 15);
+  assert.equal(historyDto?.reading?.history.length, 19);
 
   /* یادگیری شماره بدنه در کش قبض */
   const savedCache = await store.getBillsCache();
@@ -722,7 +722,7 @@ test("ریز مصرف: یافتن قبض‌های همان اشتراک، سقف
   assert.equal(zeroBill?.serialNumber, HIST_METER_SERIAL);
   const otherSubscription = savedCache.find((b) => b.billIdentifier.startsWith("4200002"));
   assert.equal(otherSubscription?.serialNumber, null, "قبض اشتراک دیگر نباید صدا زده شود");
-  assert.equal(powerBillStats.calls, 16, "فقط ۱۶ قبض هدف صدا زده شده (شمارنده پس از استعلام اولیه صفر شده)");
+  assert.equal(powerBillStats.calls, 21, "۲۰ دورهٔ قبل + خود شناسه صدا زده شده (شمارنده پس از استعلام اولیه صفر شده)");
 });
 
 test("ریز مصرف: بدون شناسهٔ قبض، خطای راهنما می‌دهد", async () => {

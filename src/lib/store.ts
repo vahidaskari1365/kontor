@@ -18,11 +18,12 @@ import {
 } from "@/lib/electricity/saapa-browser";
 import {
   attachPeriodDays,
+  decodeAmountRialFromPaymentId,
   mapSaapaBillToSnapshot,
   pickPositiveNumber,
   subscriptionKeyOf,
 } from "@/lib/electricity/saapa-shared";
-import { jalaliPeriodSortKey, normalizeIdentifier } from "@/lib/format";
+import { jalaliPeriodSortKey, normalizeIdentifier, toEnglishDigits } from "@/lib/format";
 import {
   deleteMeterRows,
   findMeterRowByIdentifier,
@@ -858,7 +859,7 @@ async function collectHistoryCore(
   meterNumber: string,
   context: QuickLookupContext,
   options: HistoryFetchOptions = {},
-): Promise<ConsumptionHistoryResult & { readDateOfBill: Map<string, string>; liveDays: number | null }> {
+): Promise<ConsumptionHistoryResult & { readDateOfBill: Map<string, string>; liveDays: number | null; factor: number }> {
   const subscriptionKey = subscriptionKeyOf(billId);
   const cache = context.billsCache ?? [];
   const detailsCache = await getBillDetails();
@@ -964,6 +965,7 @@ async function collectHistoryCore(
       amount: detail.amountToman,
       paid: detail.paid,
       billId: detail.billId,
+      ...(detail.registers > 0 ? { registers: detail.registers } : {}),
       ...(detail.demandKw ? { demandKw: detail.demandKw } : {}),
     };
   });
@@ -971,9 +973,12 @@ async function collectHistoryCore(
   return {
     points,
     fetchedBills: allIds.length,
-    acceptedBills: points.length,
+    /* «قبض معتبر» = قبضی که دست‌کم مصرف یا مبلغ واقعی دارد — قبض‌های بی‌داده
+       (مثل پاسخ بدون مصرف و بدون مبلغ) شمرده نمی‌شوند و در جدول هم نمایش داده نمی‌شوند */
+    acceptedBills: points.filter((point) => point.consumptionKwh > 0 || point.amount > 0).length,
     readDateOfBill,
     liveDays: live?.days ?? null,
+    factor,
   };
 }
 
@@ -988,6 +993,32 @@ function sortHistoryPoints(points: ConsumptionPoint[]): ConsumptionPoint[] {
   });
 }
 
+/**
+ * محاسبهٔ مصرف دوره‌هایی که سرویس مصرفشان را نداده — از اختلاف شمارندهٔ هر
+ * قرائت با قرائت پیشین × ضریب کنتور. روی نقاط مرتب‌شدهٔ قدیمی‌ترین → جدیدترین
+ * اجرا می‌شود؛ هم جزئیات برق من و هم استعلام‌های محلی پیشخوان (که فقط شمارنده
+ * می‌دهند) را پوشش می‌دهد — با هر استعلام تازهٔ کاربر، نمودار ریز مصرف واقعاً
+ * پر می‌شود.
+ */
+function computeRegisterDeltas(points: ConsumptionPoint[], factor: number): void {
+  if (points.length < 2) return;
+  for (let index = 1; index < points.length; index += 1) {
+    const point = points[index];
+    if (point.consumptionKwh > 0) continue;
+    const registers = point.registers ?? 0;
+    if (registers <= 0) continue;
+    /* نزدیک‌ترین قرائت پیشین با شمارندهٔ معتبر — حتی اگر دورهٔ آن در نقاط مصرف صفر باشد */
+    for (let prevIndex = index - 1; prevIndex >= 0; prevIndex -= 1) {
+      const previousRegisters = points[prevIndex].registers ?? 0;
+      if (previousRegisters > 0) {
+        const delta = registers - previousRegisters;
+        if (delta > 0) point.consumptionKwh = Math.round(delta * Math.max(0, factor || 1) * 10) / 10;
+        break;
+      }
+    }
+  }
+}
+
 /** ادغام سابقهٔ استعلام‌های محلی یک کنتور در نقاط ریز مصرف — دادهٔ برق من معتبرتر است */
 function mergeReadingRows(
   merged: Map<string, ConsumptionPoint>,
@@ -998,14 +1029,17 @@ function mergeReadingRows(
     paidAmount: number;
     billStatus?: string;
     billId?: string | null;
+    readingCurrent?: number | null;
   }[],
 ): void {
   for (const row of rows) {
     if (!row.periodLabel) continue;
     const consumption = Math.max(0, Math.round(row.consumptionKwh ?? 0));
     const amount = pickPositiveNumber(row.debtAmount, row.paidAmount);
-    /* قبضی که فقط مبلغش معلوم است هم باید دیده شود — «قیمت باید نمایش داده شود» */
-    if (consumption <= 0 && amount <= 0) continue;
+    const registers = Math.max(0, Math.round(Number(row.readingCurrent ?? 0)));
+    /* قبضی که فقط مبلغش یا فقط شمارنده‌اش معلوم است هم باید دیده شود —
+       «قیمت باید نمایش داده شود» + شمارندهٔ محلی مبنای محاسبهٔ مصرف از اختلاف قرائت‌هاست */
+    if (consumption <= 0 && amount <= 0 && registers <= 0) continue;
     const sortKey = jalaliPeriodSortKey(row.periodLabel);
     if (merged.has(sortKey)) continue;
     /* مبلغ قابل پرداخت همین دوره: بدهی اگر بدهکار است، وگرنه مبلغ پرداخت‌شده */
@@ -1015,6 +1049,7 @@ function mergeReadingRows(
       amount,
       paid: row.billStatus === "paid",
       ...(row.billId ? { billId: row.billId } : {}),
+      ...(registers > 0 ? { registers } : {}),
     });
   }
 }
@@ -1046,25 +1081,47 @@ export async function fetchConsumptionHistory(
     merged.set(jalaliPeriodSortKey(point.period), point);
   }
   mergeReadingRows(merged, await getMeterHistory(meterId, LOCAL_HISTORY_LIMIT));
+  /* آخرین استعلام ذخیره‌شدهٔ همین کنتور (نتیجهٔ قبلی خودِ کاربر) بر هر نقطهٔ هم‌دورهٔ
+     قبض‌های دیگر مقدم است — دورهٔ جاری باید همیشه با دادهٔ خودش نمایش داده شود */
+  if (reading?.periodLabel) {
+    const currentKey = jalaliPeriodSortKey(reading.periodLabel);
+    const existing = merged.get(currentKey);
+    const storedHasData =
+      (reading.consumptionKwh ?? 0) > 0 || (reading.debtAmount ?? 0) > 0 || (reading.paidAmount ?? 0) > 0;
+    if (storedHasData && existing && existing.billId !== billId) {
+      merged.set(currentKey, {
+        period: reading.periodLabel,
+        consumptionKwh: Math.max(0, Math.round(reading.consumptionKwh ?? 0)),
+        amount: pickPositiveNumber(reading.debtAmount, reading.paidAmount),
+        paid: reading.billStatus === "paid",
+        ...(billId ? { billId } : {}),
+        ...(reading.readingCurrent > 0 ? { registers: Math.round(reading.readingCurrent) } : {}),
+      });
+    }
+  }
   const points = sortHistoryPoints([...merged.values()]);
+  /* مصرف دوره‌های بدون سرویس — از اختلاف شمارنده‌ها (جزئیات برق من + استعلام‌های محلی) */
+  computeRegisterDeltas(points, core.factor);
+  /* دوره‌های بی‌داده واقعی (مصرف و مبلغ هر دو نامعلوم) نمایش داده نمی‌شوند */
+  const displayPoints = points.filter((point) => point.consumptionKwh > 0 || point.amount > 0);
 
   /* تعداد روز هر دوره = فاصلهٔ تاریخ قرائت آن دوره تا قرائت دورهٔ قبلی */
-  attachPeriodDays(points, core.readDateOfBill);
+  attachPeriodDays(displayPoints, core.readDateOfBill);
 
   /* تعداد روز دورهٔ جاری از قرائت زندهٔ پیشخوان (بدون توکن، سریع) */
-  if (core.liveDays && points.length) {
+  if (core.liveDays && displayPoints.length) {
     const currentKey = jalaliPeriodSortKey(reading?.periodLabel ?? "");
-    const currentPoint = points.find((point) => jalaliPeriodSortKey(point.period) === currentKey);
+    const currentPoint = displayPoints.find((point) => jalaliPeriodSortKey(point.period) === currentKey);
     if (currentPoint && !currentPoint.days) currentPoint.days = core.liveDays;
   }
 
   /* ذخیرهٔ ریز مصرف در آخرین استعلام برای نمایش آفلاین بعدی */
   const latest = await getLatestReadingRow(meterId);
-  if (latest && points.length) {
-    await putReadingRow({ ...latest, history: points });
+  if (latest && displayPoints.length) {
+    await putReadingRow({ ...latest, history: displayPoints });
   }
 
-  return { points, fetchedBills: core.fetchedBills, acceptedBills: core.acceptedBills };
+  return { points: displayPoints, fetchedBills: core.fetchedBills, acceptedBills: core.acceptedBills };
 }
 
 /**
@@ -1093,26 +1150,102 @@ export async function fetchConsumptionHistoryByBill(
     const rows = await getMeterHistory(meterRow.id, LOCAL_HISTORY_LIMIT).catch(() => [] as ReadingRow[]);
     mergeReadingRows(merged, rows);
   }
-  /* دورهٔ جاری (نتیجهٔ استعلام تازهٔ همین شناسه) هم در ریز مصرف دیده می‌شود */
-  if (options.currentPoint && (options.currentPoint.consumptionKwh > 0 || options.currentPoint.amount > 0)) {
-    const key = jalaliPeriodSortKey(options.currentPoint.period);
-    if (!merged.has(key)) {
-      merged.set(key, { ...options.currentPoint, billId: options.currentPoint.billId || billId });
+  /* دورهٔ جاری (نتیجهٔ استعلام تازهٔ همین شناسه) هم در ریز مصرف دیده می‌شود —
+     حتی اگر فقط شمارندهٔ آن معلوم باشد؛ مصرفش بعداً از اختلاف شمارنده‌ها محاسبه می‌شود.
+     اگر قبض هم‌دورهٔ دیگری آن کلید را گرفته، نتیجهٔ تازهٔ خودِ شناسه بر آن مقدم است */
+  const currentPointData =
+    options.currentPoint &&
+    (options.currentPoint.consumptionKwh > 0 || options.currentPoint.amount > 0 || (options.currentPoint.registers ?? 0) > 0)
+      ? options.currentPoint
+      : null;
+  if (currentPointData) {
+    const key = jalaliPeriodSortKey(currentPointData.period);
+    const existing = merged.get(key);
+    if (!existing || (existing.billId !== billId && (currentPointData.consumptionKwh > 0 || currentPointData.amount > 0))) {
+      merged.set(key, { ...currentPointData, billId: currentPointData.billId || billId });
     }
   }
 
   const points = sortHistoryPoints([...merged.values()]);
-  attachPeriodDays(points, core.readDateOfBill);
+  /* مصرف دوره‌های بدون سرویس — از اختلاف شمارنده‌ها (جزئیات برق من + استعلام‌های محلی) */
+  computeRegisterDeltas(points, core.factor);
+  /* دوره‌های بی‌داده واقعی نمایش داده نمی‌شوند */
+  const displayPoints = points.filter((point) => point.consumptionKwh > 0 || point.amount > 0);
+  attachPeriodDays(displayPoints, core.readDateOfBill);
 
   /* تعداد روز دورهٔ جاری از قرائت زندهٔ پیشخوان */
-  if (core.liveDays && points.length) {
+  if (core.liveDays && displayPoints.length) {
     const currentKey = jalaliPeriodSortKey(options.currentPoint?.period ?? "");
     const currentPoint =
-      points.find((point) => jalaliPeriodSortKey(point.period) === currentKey) ?? points[points.length - 1];
+      displayPoints.find((point) => jalaliPeriodSortKey(point.period) === currentKey) ?? displayPoints[displayPoints.length - 1];
     if (currentPoint && !currentPoint.days) currentPoint.days = core.liveDays;
   }
 
-  return { points, fetchedBills: core.fetchedBills, acceptedBills: core.acceptedBills };
+  return { points: displayPoints, fetchedBills: core.fetchedBills, acceptedBills: core.acceptedBills };
+}
+
+/**
+ * قیمت بدون هیچ سرویسی: مبلغ قبض از «شناسه پرداخت» روی خود قبض (کاغذی یا
+ * پیامکی) رمزگشایی می‌شود — استاندارد ملی قبوض، مبلغ را داخل شناسه پرداخت
+ * جاسازی کرده و هر دو رقم کنترل آن با شناسه قبض اعتبارسنجی می‌شود؛ پس عدد
+ * اشتباه ممکن نیست. این مسیر کاملاً آفلاین است — نه برق من، نه پیشخوان،
+ * نه اتصال حساب؛ فقط شناسه پرداخت همان قبض لازم است.
+ *
+ * مبلغ رمزگشایی‌شده در کش جزئیات همان شناسه قبض و در آخرین استعلام کنتور
+ * ثبت‌شده ذخیره می‌شود تا در کارت مبلغ و ریز مصرف دوره‌ها دیده شود.
+ */
+export async function applyPaymentIdAmount(
+  identifier: string,
+  paymentId: string,
+): Promise<{ amountRial: number; amountToman: number }> {
+  const billId = normalizeIdentifier(identifier);
+  if (!/^\d{8,}$/.test(billId)) {
+    throw new Error("اول با شناسه قبض استعلام بگیرید، بعد شناسه پرداخت همان قبض را وارد کنید.");
+  }
+  const pay = toEnglishDigits(paymentId).replace(/[^0-9]/g, "");
+  if (!pay) throw new Error("شناسه پرداخت را وارد کنید.");
+
+  const amountRial = decodeAmountRialFromPaymentId(pay, billId);
+  if (amountRial <= 0) {
+    throw new Error(
+      "شناسه پرداخت با شناسه قبض سازگار نیست (رقم کنترل درست نیست) — هر دو شناسه را از روی همان قبض با دقت وارد کنید.",
+    );
+  }
+  const amountToman = Math.max(0, Math.round(amountRial / 10));
+
+  /* ۱) کش جزئیات قبض — ریز مصرف و کارت مبلغ بلافاصله از آن می‌خوانند */
+  const detailsCache = await getBillDetails();
+  const existing = detailsCache[billId];
+  detailsCache[billId] = {
+    billId,
+    period: existing?.period ?? "دوره جاری",
+    consumptionKwh: existing?.consumptionKwh ?? 0,
+    amountToman,
+    paid: existing?.paid ?? false,
+    registers: existing?.registers ?? 0,
+    readDateIso: existing?.readDateIso ?? null,
+    demandKw: existing?.demandKw ?? null,
+    fetchedAt: new Date().toISOString(),
+  };
+  await saveBillDetails(detailsCache);
+
+  /* ۲) آخرین استعلام کنتور ثبت‌شدهٔ همین شناسه — کارت مبلغ صفحهٔ کنتور هم پر می‌شود */
+  const meterRow = await findMeterRowByIdentifier(billId).catch(() => null);
+  if (meterRow?.id) {
+    const latest = await getLatestReadingRow(meterRow.id).catch(() => undefined);
+    if (latest && (latest.debtAmount ?? 0) <= 0) {
+      await putReadingRow({
+        ...latest,
+        debtAmount: amountToman,
+        billStatus: latest.billStatus === "paid" ? "paid" : "unpaid",
+        paymentId: pay,
+      });
+    } else if (latest && !latest.paymentId) {
+      await putReadingRow({ ...latest, paymentId: pay });
+    }
+  }
+
+  return { amountRial, amountToman };
 }
 
 /* ------------------------------------------------------------------ */
