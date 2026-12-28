@@ -848,6 +848,10 @@ async function buildHistoryContext(): Promise<QuickLookupContext> {
  * مهم: قبضی که مبلغش نیامده حذف نمی‌شود و قبضی که مصرفش نیامده هم حذف نمی‌شود —
  * هر مقداری که در دسترس باشد نمایش داده می‌شود؛ مصرفِ نیامده از اختلاف شمارندهٔ
  * دو قرائت متوالی × ضریب کنتور محاسبه می‌شود.
+ *
+ * ترتیب: اول جزئیات «شناسهٔ خود کاربر» خوانده می‌شود تا شماره بدنهٔ آن معلوم شود؛
+ * بعد قبض‌های هم‌پیشوند فقط اگر شمارهٔ بدنه‌شان همان بود خوانده می‌شوند — چند
+ * کنتور این کاربر پیشوند مشترک دارند (کمپ دیلم / باغ) و نباید با هم قاطی شوند.
  */
 async function collectHistoryCore(
   billId: string,
@@ -857,20 +861,48 @@ async function collectHistoryCore(
 ): Promise<ConsumptionHistoryResult & { readDateOfBill: Map<string, string>; liveDays: number | null }> {
   const subscriptionKey = subscriptionKeyOf(billId);
   const cache = context.billsCache ?? [];
+  const detailsCache = await getBillDetails();
 
-  /* یافتن قبض‌های دوره‌های قبل همان اشتراک در کش قبوض — شناسهٔ خود کنتور هم اول لیست */
-  const seen = new Set<string>([billId]);
-  const candidates: string[] = [billId];
-  for (const bill of cache) {
-    if (subscriptionKeyOf(bill.billIdentifier) !== subscriptionKey) continue;
-    if (meterNumber && bill.serialNumber && bill.serialNumber !== meterNumber) continue;
-    if (seen.has(bill.billIdentifier)) continue;
-    seen.add(bill.billIdentifier);
-    candidates.push(bill.billIdentifier);
+  let effectiveMeterNumber = meterNumber;
+  const learnSerial = (snapshot: import("@/lib/types").MeterSnapshot, id: string, isTarget: boolean): boolean => {
+    const serial = (snapshot.meterNumber ?? "").trim();
+    const index = cache.findIndex((bill) => bill.billIdentifier === id);
+    if (serial && index >= 0 && cache[index].serialNumber !== serial) {
+      cache[index] = { ...cache[index], serialNumber: serial };
+    }
+    if (isTarget && serial && !effectiveMeterNumber) effectiveMeterNumber = serial;
+    if (serial && effectiveMeterNumber && serial !== effectiveMeterNumber) {
+      /* این قبض متعلق به کنتور دیگری است — دیگر برای این کنتور پرسیده نشود */
+      return false;
+    }
+    return true;
+  };
+
+  /* ۱) قبض خود شناسه — همیشه تازه خوانده می‌شود اگر در کش معتبر نیست */
+  if (!detailFresh(detailsCache[billId])) {
+    try {
+      const lookup = await quickLookup(billId, "bill", context);
+      if (learnSerial(lookup.snapshot, billId, true)) {
+        detailsCache[billId] = detailFromSnapshot(billId, lookup.snapshot);
+      }
+    } catch (error) {
+      noteTokenInvalid(error);
+      /* ادامه با دادهٔ کش — یا بدون شماره بدنه */
+    }
   }
 
-  const detailsCache = await getBillDetails();
-  const pending = candidates.filter((id) => !detailFresh(detailsCache[id]));
+  /* ۲) قبض‌های هم‌پیشوند همان اشتراک در کش قبوض — با فیلتر شماره بدنهٔ معلوم‌شده */
+  const seen = new Set<string>([billId]);
+  const siblings: string[] = [];
+  for (const bill of cache) {
+    if (subscriptionKeyOf(bill.billIdentifier) !== subscriptionKey) continue;
+    if (seen.has(bill.billIdentifier)) continue;
+    if (effectiveMeterNumber && bill.serialNumber && bill.serialNumber !== effectiveMeterNumber) continue;
+    seen.add(bill.billIdentifier);
+    siblings.push(bill.billIdentifier);
+  }
+
+  const pending = siblings.filter((id) => !detailFresh(detailsCache[id]));
   const targets = pending.slice(0, HISTORY_FETCH_CAP);
 
   let done = 0;
@@ -880,21 +912,12 @@ async function collectHistoryCore(
       wave.map(async (id) => {
         try {
           const lookup = await quickLookup(id, "bill", context);
-          const snapshot = lookup.snapshot;
-          /* شماره بدنهٔ یادگرفته‌شده — قبض اشتراک‌های دیگر فیلتر و کش به‌روز می‌شود */
-          const serial = (snapshot.meterNumber ?? "").trim();
-          const index = cache.findIndex((bill) => bill.billIdentifier === id);
-          if (meterNumber && serial && serial !== meterNumber) {
-            if (index >= 0) cache[index] = { ...cache[index], serialNumber: serial };
-            return;
-          }
-          if (serial && index >= 0 && cache[index].serialNumber !== serial) {
-            cache[index] = { ...cache[index], serialNumber: serial };
-          }
+          /* شماره بدنهٔ یادگرفته‌شده — قبض کنتورهای دیگر فیلتر و کش به‌روز می‌شود */
+          if (!learnSerial(lookup.snapshot, id, false)) return;
           /* پاسخ جزئی (پیشخوان بدون مبلغ) برای قبض‌های دورهٔ قبل معنایی ندارد —
-             قرائت زندهٔ «همین لحظه» را می‌دهد نه قرائت آن دوره؛ فقط قبض خود کنتور نگه داشته می‌شود */
-          if (lookup.degraded && id !== billId) return;
-          detailsCache[id] = detailFromSnapshot(id, snapshot);
+             قرائت زندهٔ «همین لحظه» را می‌دهد نه قرائت آن دوره */
+          if (lookup.degraded) return;
+          detailsCache[id] = detailFromSnapshot(id, lookup.snapshot);
         } catch (error) {
           noteTokenInvalid(error);
           /* قبض‌های ناموفق دفعهٔ بعد دوباره امتحان می‌شوند */
@@ -909,7 +932,8 @@ async function collectHistoryCore(
   await saveBillDetails(detailsCache);
 
   /* همهٔ جزئیات موجود (کش + تازه‌ها) — مرتب بر اساس تاریخ قرائت */
-  const details = candidates
+  const allIds = [billId, ...siblings];
+  const details = allIds
     .map((id) => detailsCache[id])
     .filter((detail): detail is BillDetail => Boolean(detail?.period))
     .sort((a, b) => {
@@ -946,7 +970,7 @@ async function collectHistoryCore(
 
   return {
     points,
-    fetchedBills: candidates.length,
+    fetchedBills: allIds.length,
     acceptedBills: points.length,
     readDateOfBill,
     liveDays: live?.days ?? null,
