@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CircleDollarSign, Download, Gauge, Loader2, TrendingDown, TrendingUp, Zap } from "lucide-react";
 import { ConsumptionChart } from "@/components/ConsumptionChart";
 import { ToastStack, useToasts } from "@/components/Toast";
@@ -20,6 +20,8 @@ export function ConsumptionSummary({
   const [points, setPoints] = useState<ConsumptionPoint[]>(meter.reading?.history ?? []);
   const [fetching, setFetching] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const autoStarted = useRef(false);
+  const fetchingRef = useRef(false);
 
   const stats = useMemo(() => {
     const current = points.length ? points[points.length - 1] : null;
@@ -71,42 +73,64 @@ export function ConsumptionSummary({
   const chartPoints = points;
   const tablePoints = [...points].reverse();
 
-  const fetchHistory = async () => {
-    if (fetching) return;
-    setFetching(true);
-    setProgress(null);
-    try {
-      const result = await store.fetchConsumptionHistory(meter.id, {
-        onProgress: (done, total) => setProgress({ done, total }),
-      });
-      if (result.points.length) setPoints(result.points);
-      if (!result.fetchedBills) {
-        push(
-          "info",
-          "قبض دورهٔ قبل پیدا نشد",
-          "قبض دیگری از این اشتراک در فهرست قبوض حساب برق من نیست. حساب را متصل و قبوض را همگام‌سازی کنید تا سابقهٔ کامل‌تر در دسترس باشد.",
-        );
-      } else if (result.acceptedBills > 0) {
-        push(
-          "success",
-          "ریز مصرف به‌روز شد",
-          `${toPersianDigits(String(result.acceptedBills))} قبض دورهٔ قبل از برق من خوانده شد؛ مجموع ${toPersianDigits(String(result.points.length))} دوره در همین مرورگر ذخیره شد.`,
-        );
-        onUpdated?.();
-      } else {
-        push(
-          "info",
-          "دادهٔ تازه‌ای از برق من دریافت نشد",
-          "دسترسی به سرویس برق من برقرار نشد یا قبض‌های دوره‌های قبل پاسخ ندادند؛ سابقهٔ محلی نمایش داده می‌شود.",
-        );
+  const fetchHistory = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (fetchingRef.current) return;
+      fetchingRef.current = true;
+      setFetching(true);
+      if (!options.silent) setProgress(null);
+      try {
+        const result = await store.fetchConsumptionHistory(meter.id, {
+          onProgress: (done, total) => setProgress({ done, total }),
+        });
+        if (result.points.length) {
+          setPoints(result.points);
+          onUpdated?.();
+        }
+        if (!options.silent) {
+          if (!result.fetchedBills) {
+            push(
+              "info",
+              "قبض دورهٔ قبل پیدا نشد",
+              "قبض دیگری از این اشتراک در فهرست قبوض حساب برق من نیست. حساب را متصل و قبوض را همگام‌سازی کنید تا سابقهٔ کامل‌تر در دسترس باشد.",
+            );
+          } else {
+            push(
+              "success",
+              "ریز مصرف به‌روز شد",
+              `${toPersianDigits(String(result.points.length))} دوره برای این شناسه آماده است؛ مصرف، مبلغ قابل پرداخت و روزهای هر دوره در جدول ثبت شد.`,
+            );
+          }
+        }
+      } catch (error) {
+        if (!options.silent) {
+          push("error", "دریافت ریز مصرف ناموفق بود", error instanceof Error ? error.message : "خطای نامشخص");
+        }
+      } finally {
+        fetchingRef.current = false;
+        setFetching(false);
+        setProgress(null);
       }
-    } catch (error) {
-      push("error", "دریافت ریز مصرف ناموفق بود", error instanceof Error ? error.message : "خطای نامشخص");
-    } finally {
-      setFetching(false);
-      setProgress(null);
-    }
-  };
+    },
+    [meter.id, onUpdated, push],
+  );
+
+  /* با ورود به صفحهٔ شناسه، ریز مصرف خودکار خوانده می‌شود — «وارد هر شناسه شدم دوره‌هایش را ببینم»؛
+     کش جزئیات قبض‌ها در مرورگر باعث می‌شود این کار بعد از بار اول چند لحظه‌ای بیشتر طول نکشد */
+  useEffect(() => {
+    if (autoStarted.current) return;
+    autoStarted.current = true;
+    const billId = (meter.reading?.billId ?? "").trim();
+    if (!/^\d{8,}$/.test(billId)) return;
+    /* خارج از موج رندر همگام افکت — جلوگیری از رندر آبشاری */
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void fetchHistory({ silent: true });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchHistory, meter.reading?.billId]);
 
   return (
     <section className="surface p-4 sm:p-5">
@@ -258,16 +282,16 @@ export function ConsumptionSummary({
         </div>
       ) : null}
 
-      {stats.count <= 1 ? (
+      {stats.count <= 1 && !fetching ? (
         <p className="m-0 mt-3 text-[0.7rem] leading-5 text-slate-400">
-          برای دیدن مصرف ماه‌های قبل، دکمهٔ «دریافت ریز مصرف از برق من» را بزنید (حساب برق من باید متصل باشد). از
-          این به بعد نیز با هر استعلام، سابقهٔ مصرف در همین مرورگر انباشته می‌شود.
+          برای دیدن مصرف ماه‌های قبل، حساب برق من را در تنظیمات متصل و قبوض را همگام‌سازی کنید؛ همهٔ دوره‌های موجود
+          خودکار در همین جدول نمایش داده می‌شود. از این به بعد نیز با هر استعلام، سابقهٔ مصرف در همین مرورگر انباشته می‌شود.
         </p>
       ) : null}
 
       {tablePoints.length ? (
-        <div className="mt-4 max-h-[420px] overflow-y-auto rounded-lg border border-slate-100">
-          <table className="w-full min-w-[680px] border-collapse text-[0.76rem]">
+        <div className="mt-4 max-h-[480px] overflow-y-auto rounded-lg border border-slate-100">
+          <table className="w-full min-w-[720px] border-collapse text-[0.76rem]">
             <thead className="sticky top-0 z-10">
               <tr className="bg-slate-50 text-slate-500">
                 <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
@@ -275,6 +299,7 @@ export function ConsumptionSummary({
                 <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
                 <th className="px-2 py-1.5 text-right font-semibold">روز</th>
                 <th className="px-2 py-1.5 text-right font-semibold">میانگین روزانه (kWh)</th>
+                <th className="px-2 py-1.5 text-right font-semibold">وضعیت</th>
                 <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قابل پرداخت (تومان)</th>
               </tr>
             </thead>
@@ -293,12 +318,29 @@ export function ConsumptionSummary({
                   </td>
                   <td className="num px-2 py-1.5 text-slate-600">{point.days ? formatNumber(point.days) : "—"}</td>
                   <td className="num px-2 py-1.5 text-slate-600">
-                    {point.days && point.days > 0
+                    {point.days && point.days > 0 && point.consumptionKwh > 0
                       ? formatNumber(Math.round((point.consumptionKwh / point.days) * 10) / 10)
                       : "—"}
                   </td>
-                  <td className="num px-2 py-1.5 text-slate-600">
-                    {point.amount > 0 ? formatNumber(point.amount) : "—"}
+                  <td className="px-2 py-1.5">
+                    {point.paid ? (
+                      <span className="chip border border-emerald-200 bg-emerald-50 text-emerald-700">پرداخت‌شده</span>
+                    ) : point.amount > 0 ? (
+                      <span className="chip border border-rose-200 bg-rose-50 text-rose-700">بدهکار</span>
+                    ) : (
+                      <span className="chip border border-slate-200 bg-slate-50 text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className="num px-2 py-1.5 font-semibold text-slate-700">
+                    {point.amount > 0 ? (
+                      point.paid ? (
+                        <span className="text-emerald-600">{formatNumber(point.amount)}</span>
+                      ) : (
+                        <span className="text-rose-600">{formatNumber(point.amount)}</span>
+                      )
+                    ) : (
+                      "—"
+                    )}
                   </td>
                 </tr>
               ))}
@@ -324,7 +366,7 @@ export function ConsumptionSummary({
             ? progress
               ? `در حال خواندن قبوض… ${formatNumber(progress.done)} / ${formatNumber(progress.total)}`
               : "در حال خواندن قبوض…"
-            : "دریافت ریز مصرف از برق من"}
+            : "به‌روزرسانی ریز مصرف از برق من"}
         </button>
       </div>
 

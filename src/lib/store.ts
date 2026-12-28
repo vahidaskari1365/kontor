@@ -407,6 +407,35 @@ async function rememberDirectMode(context?: QuickLookupContext): Promise<void> {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * تشخیص «توکن نامعتبر است» (۵۶۱ پیشخوان / منقضی برق من) — به‌جای بی‌صدا
+ * شدن، نوار «اتصال دوباره» در داشبورد نمایش داده می‌شود.
+ * ------------------------------------------------------------------ */
+
+const ACCOUNT_RECONNECT_KEY = "account-needs-reconnect";
+const TOKEN_INVALID_PATTERN = /توکن نامعتبر|منقضی یا نامعتبر|نشست حساب برق من منقضی/;
+
+export async function getAccountNeedsReconnect(): Promise<boolean> {
+  try {
+    return Boolean(await kvGet<boolean>(ACCOUNT_RECONNECT_KEY));
+  } catch {
+    return false;
+  }
+}
+
+async function markAccountNeedsReconnect(): Promise<void> {
+  try {
+    await kvSet(ACCOUNT_RECONNECT_KEY, true);
+  } catch {
+    /* فقط نمایش است */
+  }
+}
+
+function noteTokenInvalid(error: unknown): void {
+  const message = error instanceof Error ? error.message : "";
+  if (TOKEN_INVALID_PATTERN.test(message)) void markAccountNeedsReconnect();
+}
+
 /** مکث بین ارسال درخواست‌ها — برای کنترل بار روی سرویس در استعلام گروهی بزرگ */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -645,8 +674,11 @@ export async function quickLookup(
   } catch (error) {
     if (error instanceof AggregateError) {
       const [serverError, directError] = error.errors as unknown[];
+      noteTokenInvalid(serverError);
+      noteTokenInvalid(directError);
       throw new Error(combineFailures(serverError, directError));
     }
+    noteTokenInvalid(error);
     throw error;
   }
 }
@@ -727,9 +759,9 @@ async function ensureSeedMeters(): Promise<void> {
 /* خلاصهٔ مصرف — سابقهٔ دوره‌های قبل از قبوض حساب برق من + تاریخچهٔ محلی  */
 /* ------------------------------------------------------------------ */
 
-const HISTORY_FETCH_CONCURRENCY = 6;
+const HISTORY_FETCH_CONCURRENCY = 8;
 /** تا هر چند دورهٔ قبلی که در فهرست قبوض حساب برق من موجود باشد خوانده می‌شود */
-const HISTORY_FETCH_CAP = 100;
+const HISTORY_FETCH_CAP = 120;
 /** سابقهٔ استعلام‌های محلی که با دادهٔ برق من ادغام می‌شود */
 const LOCAL_HISTORY_LIMIT = 200;
 
@@ -740,6 +772,64 @@ export type ConsumptionHistoryResult = {
 };
 
 type HistoryFetchOptions = { onProgress?: (done: number, total: number) => void };
+
+/* ------------------------------------------------------------------ *
+ * کش جزئیات قبض‌های دوره‌های قبل — IndexedDB                           *
+ * قبض پرداخت‌شده هرگز تغییر نمی‌کند → برای همیشه کش می‌شود؛ بدهیِ      *
+ * پرداخت‌نشده تا ۶ ساعت. نتیجه: باز کردن دوبارهٔ ریز مصرف هر شناسه     *
+ * فوری است و فقط قبض‌های ناشناخته از شبکه خوانده می‌شوند.              *
+ * ------------------------------------------------------------------ */
+
+type BillDetail = {
+  billId: string;
+  period: string;
+  consumptionKwh: number;
+  /** مبلغ قابل پرداخت همان دوره (تومان) */
+  amountToman: number;
+  paid: boolean;
+  /** جمع شمارنده‌های کنتور هنگام قرائت این قبض (بدون ضریب) */
+  registers: number;
+  readDateIso: string | null;
+  demandKw: number | null;
+  fetchedAt: string;
+};
+
+const BILL_DETAILS_KEY = "bill-details";
+const UNPAID_DETAIL_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function getBillDetails(): Promise<Record<string, BillDetail>> {
+  const stored = await kvGet<Record<string, BillDetail>>(BILL_DETAILS_KEY);
+  return stored && typeof stored === "object" ? stored : {};
+}
+
+async function saveBillDetails(details: Record<string, BillDetail>): Promise<void> {
+  try {
+    await kvSet(BILL_DETAILS_KEY, details);
+  } catch {
+    /* کش جزئیات فقط بهینه‌سازی است */
+  }
+}
+
+function detailFresh(detail: BillDetail | undefined): boolean {
+  if (!detail) return false;
+  if (detail.paid) return true; /* قبض پرداخت‌شده قطعی و تغییرناپذیر است */
+  return Date.now() - new Date(detail.fetchedAt).getTime() < UNPAID_DETAIL_TTL_MS;
+}
+
+function detailFromSnapshot(billId: string, snapshot: import("@/lib/types").MeterSnapshot): BillDetail {
+  const grossToman = Math.round(Number(snapshot.raw?.gross_amount_rial ?? 0) / 10);
+  return {
+    billId,
+    period: snapshot.periodLabel || "دوره جاری",
+    consumptionKwh: Math.max(0, Math.round(snapshot.consumptionKwh ?? 0)),
+    amountToman: pickPositiveNumber(snapshot.debtAmount, snapshot.paidAmount, grossToman),
+    paid: snapshot.billStatus === "paid",
+    registers: Math.max(0, Math.round(snapshot.readingCurrent ?? 0)),
+    readDateIso: snapshot.lastReadingAt ?? null,
+    demandKw: typeof snapshot.demandKw === "number" && snapshot.demandKw > 0 ? snapshot.demandKw : null,
+    fetchedAt: new Date().toISOString(),
+  };
+}
 
 async function buildHistoryContext(): Promise<QuickLookupContext> {
   return {
@@ -753,74 +843,61 @@ async function buildHistoryContext(): Promise<QuickLookupContext> {
 /**
  * هستهٔ مشترک ریز مصرف: قبض‌های دوره‌های قبلِ همان اشتراک (۷ رقم اول شناسهٔ قبض
  * در همهٔ دوره‌ها مشترک است) از فهرست قبوض حساب برق من پیدا و جزئیات هرکدام
- * خوانده می‌شود؛ نقاط خام به‌همراه تاریخ قرائت هر قبض برمی‌گردد.
+ * خوانده می‌شود؛ نتیجه در کش جزئیات ذخیره می‌شود تا دفعهٔ بعد فوری باشد.
+ *
+ * مهم: قبضی که مبلغش نیامده حذف نمی‌شود و قبضی که مصرفش نیامده هم حذف نمی‌شود —
+ * هر مقداری که در دسترس باشد نمایش داده می‌شود؛ مصرفِ نیامده از اختلاف شمارندهٔ
+ * دو قرائت متوالی × ضریب کنتور محاسبه می‌شود.
  */
 async function collectHistoryCore(
   billId: string,
   meterNumber: string,
   context: QuickLookupContext,
   options: HistoryFetchOptions = {},
-): Promise<ConsumptionHistoryResult & { readDateOfBill: Map<string, string> }> {
+): Promise<ConsumptionHistoryResult & { readDateOfBill: Map<string, string>; liveDays: number | null }> {
   const subscriptionKey = subscriptionKeyOf(billId);
-
-  /* یافتن قبض‌های دوره‌های قبل همان اشتراک در کش قبوض حساب */
   const cache = context.billsCache ?? [];
+
+  /* یافتن قبض‌های دوره‌های قبل همان اشتراک در کش قبوض — شناسهٔ خود کنتور هم اول لیست */
   const seen = new Set<string>([billId]);
-  const candidates: CachedBill[] = [];
+  const candidates: string[] = [billId];
   for (const bill of cache) {
     if (subscriptionKeyOf(bill.billIdentifier) !== subscriptionKey) continue;
     if (meterNumber && bill.serialNumber && bill.serialNumber !== meterNumber) continue;
     if (seen.has(bill.billIdentifier)) continue;
     seen.add(bill.billIdentifier);
-    candidates.push(bill);
+    candidates.push(bill.billIdentifier);
   }
-  /* قبض‌های پرداخت‌شده (دوره‌های قبل) اولویت دارند */
-  candidates.sort((a, b) => Number(b.isPaid) - Number(a.isPaid));
-  const targets = candidates.slice(0, HISTORY_FETCH_CAP);
 
-  const updatedCache = cache.slice();
-  const remotePoints: ConsumptionPoint[] = [];
-  /** تاریخ قرائت هر قبض — مبنای محاسبهٔ «تعداد روز» هر دوره */
-  const readDateOfBill = new Map<string, string>();
-  let acceptedBills = 0;
-
-  const accept = (candidateId: string, snapshot: import("@/lib/types").MeterSnapshot): void => {
-    const serial = (snapshot.meterNumber ?? "").trim();
-    const index = updatedCache.findIndex((bill) => bill.billIdentifier === candidateId);
-    if (meterNumber && serial && serial !== meterNumber) {
-      /* این قبض متعلق به اشتراک دیگری است — دیگر برای این کنتور پرسیده نشود */
-      if (index >= 0) updatedCache[index] = { ...updatedCache[index], serialNumber: serial };
-      return;
-    }
-    if (index >= 0) {
-      updatedCache[index] = { ...updatedCache[index], serialNumber: serial || meterNumber || null };
-    }
-    const consumption = Math.max(0, Math.round(snapshot.consumptionKwh ?? 0));
-    if (consumption <= 0) return;
-    acceptedBills += 1;
-    /* مبلغ قابل پرداخت: قبض بدهکار → بدهی؛ قبض پرداخت‌شده → مبلغ قبض */
-    const grossToman = Math.round(Number(snapshot.raw?.gross_amount_rial ?? 0) / 10);
-    const amount = pickPositiveNumber(snapshot.debtAmount, grossToman, snapshot.paidAmount);
-    if (snapshot.lastReadingAt) readDateOfBill.set(candidateId, snapshot.lastReadingAt);
-    remotePoints.push({
-      period: snapshot.periodLabel || "دوره جاری",
-      consumptionKwh: consumption,
-      amount,
-      billId: candidateId,
-      ...(typeof snapshot.demandKw === "number" && snapshot.demandKw > 0 ? { demandKw: snapshot.demandKw } : {}),
-    });
-  };
+  const detailsCache = await getBillDetails();
+  const pending = candidates.filter((id) => !detailFresh(detailsCache[id]));
+  const targets = pending.slice(0, HISTORY_FETCH_CAP);
 
   let done = 0;
   for (let i = 0; i < targets.length; i += HISTORY_FETCH_CONCURRENCY) {
     const wave = targets.slice(i, i + HISTORY_FETCH_CONCURRENCY);
     await Promise.all(
-      wave.map(async (bill) => {
+      wave.map(async (id) => {
         try {
-          const lookup = await quickLookup(bill.billIdentifier, "bill", context);
-          accept(bill.billIdentifier, lookup.snapshot);
-        } catch {
-          /* قبض‌های ناموفق نادیده گرفته می‌شوند */
+          const lookup = await quickLookup(id, "bill", context);
+          const snapshot = lookup.snapshot;
+          /* شماره بدنهٔ یادگرفته‌شده — قبض اشتراک‌های دیگر فیلتر و کش به‌روز می‌شود */
+          const serial = (snapshot.meterNumber ?? "").trim();
+          const index = cache.findIndex((bill) => bill.billIdentifier === id);
+          if (meterNumber && serial && serial !== meterNumber) {
+            if (index >= 0) cache[index] = { ...cache[index], serialNumber: serial };
+            return;
+          }
+          if (serial && index >= 0 && cache[index].serialNumber !== serial) {
+            cache[index] = { ...cache[index], serialNumber: serial };
+          }
+          /* پاسخ جزئی (پیشخوان بدون مبلغ) برای قبض‌های دورهٔ قبل معنایی ندارد —
+             قرائت زندهٔ «همین لحظه» را می‌دهد نه قرائت آن دوره؛ فقط قبض خود کنتور نگه داشته می‌شود */
+          if (lookup.degraded && id !== billId) return;
+          detailsCache[id] = detailFromSnapshot(id, snapshot);
+        } catch (error) {
+          noteTokenInvalid(error);
+          /* قبض‌های ناموفق دفعهٔ بعد دوباره امتحان می‌شوند */
         }
       }),
     );
@@ -828,10 +905,52 @@ async function collectHistoryCore(
     options.onProgress?.(done, targets.length);
   }
 
-  /* شماره بدنه‌های یادگرفته‌شده در کش قبوض ذخیره می‌شود تا استعلام‌های بعدی سریع‌تر پاسخ بگیرند */
-  await saveBillsCache(updatedCache);
+  await saveBillsCache(cache);
+  await saveBillDetails(detailsCache);
 
-  return { points: remotePoints, fetchedBills: targets.length, acceptedBills, readDateOfBill };
+  /* همهٔ جزئیات موجود (کش + تازه‌ها) — مرتب بر اساس تاریخ قرائت */
+  const details = candidates
+    .map((id) => detailsCache[id])
+    .filter((detail): detail is BillDetail => Boolean(detail?.period))
+    .sort((a, b) => {
+      const timeA = a.readDateIso ? new Date(a.readDateIso).getTime() : Number.MAX_SAFE_INTEGER;
+      const timeB = b.readDateIso ? new Date(b.readDateIso).getTime() : Number.MAX_SAFE_INTEGER;
+      return timeA - timeB;
+    });
+
+  /* ضریب کنتور از قرائت زندهٔ پیشخوان — برای محاسبهٔ مصرف از اختلاف شمارنده‌ها */
+  const live = await fetchLiveReadingByBillId(billId).catch(() => null);
+  const factor = live?.adjustmentFactor && live.adjustmentFactor > 0 ? live.adjustmentFactor : 1;
+  const readDateOfBill = new Map<string, string>();
+
+  const points: ConsumptionPoint[] = details.map((detail, index) => {
+    if (detail.readDateIso) readDateOfBill.set(detail.billId, detail.readDateIso);
+    let consumption = detail.consumptionKwh;
+    if (consumption <= 0) {
+      /* سرویس مصرف را نداده — اختلاف شمارندهٔ این قرائت با قرائت قبلی × ضریب کنتور */
+      const previous = index > 0 ? details[index - 1] : null;
+      if (previous && detail.registers > 0 && previous.registers > 0) {
+        const delta = detail.registers - previous.registers;
+        if (delta > 0) consumption = Math.round(delta * factor);
+      }
+    }
+    return {
+      period: detail.period,
+      consumptionKwh: consumption,
+      amount: detail.amountToman,
+      paid: detail.paid,
+      billId: detail.billId,
+      ...(detail.demandKw ? { demandKw: detail.demandKw } : {}),
+    };
+  });
+
+  return {
+    points,
+    fetchedBills: candidates.length,
+    acceptedBills: points.length,
+    readDateOfBill,
+    liveDays: live?.days ?? null,
+  };
 }
 
 /** مرتب‌سازی نقاط ریز مصرف بر اساس دورهٔ شمسی (قدیمی‌ترین → جدیدترین) */
@@ -853,19 +972,24 @@ function mergeReadingRows(
     consumptionKwh: number;
     debtAmount: number;
     paidAmount: number;
+    billStatus?: string;
     billId?: string | null;
   }[],
 ): void {
   for (const row of rows) {
+    if (!row.periodLabel) continue;
     const consumption = Math.max(0, Math.round(row.consumptionKwh ?? 0));
-    if (!row.periodLabel || consumption <= 0) continue;
+    const amount = pickPositiveNumber(row.debtAmount, row.paidAmount);
+    /* قبضی که فقط مبلغش معلوم است هم باید دیده شود — «قیمت باید نمایش داده شود» */
+    if (consumption <= 0 && amount <= 0) continue;
     const sortKey = jalaliPeriodSortKey(row.periodLabel);
     if (merged.has(sortKey)) continue;
     /* مبلغ قابل پرداخت همین دوره: بدهی اگر بدهکار است، وگرنه مبلغ پرداخت‌شده */
     merged.set(sortKey, {
       period: row.periodLabel,
       consumptionKwh: consumption,
-      amount: pickPositiveNumber(row.debtAmount, row.paidAmount),
+      amount,
+      paid: row.billStatus === "paid",
       ...(row.billId ? { billId: row.billId } : {}),
     });
   }
@@ -904,11 +1028,10 @@ export async function fetchConsumptionHistory(
   attachPeriodDays(points, core.readDateOfBill);
 
   /* تعداد روز دورهٔ جاری از قرائت زندهٔ پیشخوان (بدون توکن، سریع) */
-  const live = await fetchLiveReadingByBillId(billId).catch(() => null);
-  if (live?.days) {
+  if (core.liveDays && points.length) {
     const currentKey = jalaliPeriodSortKey(reading?.periodLabel ?? "");
     const currentPoint = points.find((point) => jalaliPeriodSortKey(point.period) === currentKey);
-    if (currentPoint && !currentPoint.days) currentPoint.days = live.days;
+    if (currentPoint && !currentPoint.days) currentPoint.days = core.liveDays;
   }
 
   /* ذخیرهٔ ریز مصرف در آخرین استعلام برای نمایش آفلاین بعدی */
@@ -947,7 +1070,7 @@ export async function fetchConsumptionHistoryByBill(
     mergeReadingRows(merged, rows);
   }
   /* دورهٔ جاری (نتیجهٔ استعلام تازهٔ همین شناسه) هم در ریز مصرف دیده می‌شود */
-  if (options.currentPoint && options.currentPoint.consumptionKwh > 0) {
+  if (options.currentPoint && (options.currentPoint.consumptionKwh > 0 || options.currentPoint.amount > 0)) {
     const key = jalaliPeriodSortKey(options.currentPoint.period);
     if (!merged.has(key)) {
       merged.set(key, { ...options.currentPoint, billId: options.currentPoint.billId || billId });
@@ -958,12 +1081,11 @@ export async function fetchConsumptionHistoryByBill(
   attachPeriodDays(points, core.readDateOfBill);
 
   /* تعداد روز دورهٔ جاری از قرائت زندهٔ پیشخوان */
-  const live = await fetchLiveReadingByBillId(billId).catch(() => null);
-  if (live?.days && points.length) {
+  if (core.liveDays && points.length) {
     const currentKey = jalaliPeriodSortKey(options.currentPoint?.period ?? "");
     const currentPoint =
       points.find((point) => jalaliPeriodSortKey(point.period) === currentKey) ?? points[points.length - 1];
-    if (currentPoint && !currentPoint.days) currentPoint.days = live.days;
+    if (currentPoint && !currentPoint.days) currentPoint.days = core.liveDays;
   }
 
   return { points, fetchedBills: core.fetchedBills, acceptedBills: core.acceptedBills };
@@ -1239,6 +1361,7 @@ export async function refreshMetersByIds(
       paceDelayMs = Math.max(0, paceDelayMs - PACE_DECAY_MS);
     } catch (error) {
       const message = error instanceof Error ? error.message : "خطای نامشخص در استعلام";
+      noteTokenInvalid(error);
       results[index] = { id: meter.id, identifier: meter.identifier, ok: false, error: message, retried };
       consecutiveFailures += 1;
       /* موج خطای پیاپی = فشار بیش از حد روی سرویس یا قطعی شبکه — بار را موقتاً کم می‌کنیم */
@@ -1495,6 +1618,7 @@ async function persistVerifiedAccount(
   bills: SaapaBillsPayload,
 ): Promise<OtpVerifyResult> {
   const now = new Date();
+  await kvSet(ACCOUNT_RECONNECT_KEY, false);
   await saveAccount({
     mobile,
     token,

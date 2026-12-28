@@ -94,6 +94,7 @@ export function Dashboard() {
   const [pendingDelete, setPendingDelete] = useState<MeterDTO[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
 
   // داده‌ها در پایگاه‌داده محلی مرورگر ذخیره می‌شوند و بارگذاری آن‌ها لحظه‌ای است
   const loadMeters = useCallback(async () => {
@@ -104,6 +105,7 @@ export function Dashboard() {
       setProviderMode(data.providerMode);
       setAccountConnected(data.accountConnected);
       setStatus(await store.getProviderStatus());
+      setNeedsReconnect(await store.getAccountNeedsReconnect());
       setSelected((prev) => {
         const ids = new Set(data.meters.map((meter) => meter.id));
         return new Set([...prev].filter((id) => ids.has(id)));
@@ -404,6 +406,24 @@ export function Dashboard() {
           tone="amber"
         />
       </section>
+
+      {needsReconnect && !accountConnected ? (
+        <div className="flex flex-col gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <p className="m-0 flex items-start gap-2 text-[0.78rem] leading-6">
+            <TriangleAlert className="mt-1 size-4 shrink-0 text-amber-600" />
+            <span>
+              <strong className="font-extrabold">نشست حساب برق من منقضی شده است.</strong> تا وقتی دوباره وارد نشوید،
+              «مبلغ دقیق» و «مصرف هر دوره» نمایش داده نمی‌شود (فقط قرائت کنتور می‌آید). اتصال فقط چند ثانیه است:
+              شماره موبایل + کد پیامک.
+            </span>
+          </p>
+          <Link href="/settings" className="btn btn-dark shrink-0">
+            <Server className="size-4" />
+            اتصال دوبارهٔ حساب
+            <ArrowLeft className="size-4" />
+          </Link>
+        </div>
+      ) : null}
 
       {summary.errorCount > 0 && providerMode !== "demo" ? (
         <div className="flex flex-col gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center sm:justify-between">

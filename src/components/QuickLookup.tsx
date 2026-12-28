@@ -123,6 +123,7 @@ export function QuickLookup({
       period: snapshot.periodLabel || "دوره جاری",
       consumptionKwh: Math.max(0, Math.round(snapshot.consumptionKwh ?? 0)),
       amount: snapshot.debtAmount > 0 ? snapshot.debtAmount : snapshot.paidAmount,
+      paid: snapshot.billStatus === "paid",
       ...(billId ? { billId } : {}),
     };
     const run = async () => {
@@ -453,13 +454,14 @@ export function QuickLookup({
               <>
                 <ConsumptionChart points={history.points} compact />
                 <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-slate-100">
-                  <table className="w-full min-w-[520px] border-collapse text-[0.72rem]">
+                  <table className="w-full min-w-[560px] border-collapse text-[0.72rem]">
                     <thead className="sticky top-0 z-10">
                       <tr className="bg-slate-50 text-slate-500">
                         <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
                         <th className="px-2 py-1.5 text-right font-semibold">شناسه قبض</th>
                         <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
                         <th className="px-2 py-1.5 text-right font-semibold">روز</th>
+                        <th className="px-2 py-1.5 text-right font-semibold">وضعیت</th>
                         <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قابل پرداخت (تومان)</th>
                       </tr>
                     </thead>
@@ -479,8 +481,23 @@ export function QuickLookup({
                           <td className="num px-2 py-1.5 text-slate-600">
                             {point.days ? formatNumber(point.days) : "—"}
                           </td>
-                          <td className="num px-2 py-1.5 text-slate-600">
-                            {point.amount > 0 ? formatNumber(point.amount) : "—"}
+                          <td className="px-2 py-1.5">
+                            {point.paid ? (
+                              <span className="chip border border-emerald-200 bg-emerald-50 text-emerald-700">پرداخت‌شده</span>
+                            ) : point.amount > 0 ? (
+                              <span className="chip border border-rose-200 bg-rose-50 text-rose-700">بدهکار</span>
+                            ) : (
+                              <span className="chip border border-slate-200 bg-slate-50 text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="num px-2 py-1.5 font-semibold">
+                            {point.amount > 0 ? (
+                              <span className={point.paid ? "text-emerald-600" : "text-rose-600"}>
+                                {formatNumber(point.amount)}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
                           </td>
                         </tr>
                       ))}

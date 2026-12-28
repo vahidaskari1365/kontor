@@ -158,6 +158,11 @@ function periodFromJalali(value: string | undefined): string {
   return `${JALALI_MONTHS[month - 1]} ${toPersianDigits(String(year))}`;
 }
 
+/** برچسب دورهٔ شمسی از تاریخ — «مهر ۱۴۰۴» (برای نگاشت قرائت و قبض) */
+export function periodLabelFromJalali(value: string | undefined | null): string {
+  return periodFromJalali(value ?? undefined);
+}
+
 /** نخستین مقدار مثبت از بین چند مقدار — صفر و ناموجود نادیده گرفته می‌شود */
 export function pickPositiveNumber(...values: (number | null | undefined)[]): number {
   for (const value of values) {
@@ -248,6 +253,50 @@ const GROSS_FIELD_KEYS = [
 /** بدهی انرژی دوره‌های قبل — اگر مبلغ کل بدهی نیامده باشد آخرین امید واقعی */
 const PREVIOUS_DEBIT_KEYS = ["previousenergydebit", "previousdebit", "previousdebt", "energydebit"];
 
+/* ------------------------------------------------------------------ *
+ * رمزگشایی مبلغ قبض از «شناسه پرداخت» — استاندارد ملی قبوض خدمات      *
+ *                                                                    *
+ * ساختار شناسه پرداخت: [کد مبلغ ۱ تا ۸ رقم][کد سال ۱ رقم][کد دوره     *
+ * ۲ رقم][رقم کنترل ۱][رقم کنترل ۲] — کد مبلغ به «هزار ریال» است.     *
+ * رقم کنترل اول = mod-11 روی کد مبلغ+سال+دوره و رقم کنترل دوم روی     *
+ * الحاق شناسه قبض + شناسه پرداخت (بدون رقم کنترل دوم)؛ وزن‌ها از راست  *
+ * ۲ تا ۷ تکرار می‌شوند. با شناسه‌های واقعی کاربر اعتبارسنجی شده است.  *
+ * ------------------------------------------------------------------ */
+
+/** رقم کنترل استاندارد قبوض کشور — وزن‌های ۲ تا ۷ از راست به چپ تکرار می‌شوند */
+export function iranBillCheckDigit(body: string): number {
+  let sum = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const digit = Number(body[body.length - 1 - i]);
+    if (!Number.isFinite(digit)) return -1;
+    sum += digit * ((i % 6) + 2);
+  }
+  const remainder = sum % 11;
+  return remainder === 0 || remainder === 1 ? 0 : 11 - remainder;
+}
+
+/**
+ * استخراج مبلغ دقیق قبض (ریال) از شناسه پرداخت — «به غیر از برق من»:
+ * حتی وقتی سرویس فیلد مبلغ را برنگرداند، مبلغ طبق استاندارد ملی داخل
+ * شناسه پرداخت رمزگذاری شده و با اعتبارسنجی هر دو رقم کنترل خوانده می‌شود.
+ * در صورت نامعتبر بودن ارقام کنترل، ۰ برمی‌گردد (هرگز عدد اشتباه نمی‌دهد).
+ */
+export function decodeAmountRialFromPaymentId(paymentId: unknown, billId: string): number {
+  const pay = toEnglishDigits(String(paymentId ?? "")).replace(/[^0-9]/g, "");
+  const bill = toEnglishDigits(String(billId ?? "")).replace(/[^0-9]/g, "");
+  if (pay.length < 7 || pay.length > 14 || !bill) return 0;
+  const checkSecond = Number(pay[pay.length - 1]);
+  const checkFirst = Number(pay[pay.length - 2]);
+  const bodyFirst = pay.slice(0, pay.length - 2);
+  if (!Number.isFinite(checkSecond) || !Number.isFinite(checkFirst)) return 0;
+  if (iranBillCheckDigit(bodyFirst) !== checkFirst) return 0;
+  const combinedBody = `${bill}${pay.slice(0, pay.length - 1)}`;
+  if (iranBillCheckDigit(combinedBody) !== checkSecond) return 0;
+  const amountCode = Number(pay.slice(0, pay.length - 5));
+  if (!Number.isFinite(amountCode) || amountCode <= 0) return 0;
+  return amountCode * 1000; /* کد مبلغ به هزار ریال */
+}
+
 const AMOUNT_SCAN_PATTERN = /(bedeh|debt|payable|پرداخت|بدهی|مبلغ)/;
 
 /**
@@ -301,6 +350,53 @@ export function extractBillAmounts(
   }
 
   return { debtRial: Math.round(debtRial), grossRial: Math.round(grossRial), amountScan };
+}
+
+/** کلیدهای احتمالی مصرف دوره (kWh) در پاسخ سرویس */
+const CONSUMPTION_KEYS = [
+  "total_use",
+  "totaluse",
+  "use_total",
+  "usage_total",
+  "consumption",
+  "consumption_kwh",
+  "total_consumption",
+  "monthly_consumption",
+  "period_consumption",
+  "masraf",
+  "consumption_amount",
+  "kwh_usage",
+  "energy_usage",
+];
+
+const CONSUMPTION_SCAN_PATTERN = /(consumption|usage|masraf|\buse\b|kwh)/;
+
+/**
+ * استخراج مقاوم مصرف دوره (kWh) از پاسخ GetPowerBillData — شامل اشیای تو در تو؛
+ * اگر فیلد استاندارد total_use نبود، فیلدهای مرتبط دیگر با محدودهٔ معقول kWh اسکن می‌شوند.
+ */
+export function extractConsumptionKwh(powerBill: Record<string, unknown>): number {
+  const fields = flattenNumericFields(powerBill);
+  const firstPositive = (keys: string[]): number => {
+    for (const key of keys) {
+      const value = fields.get(normalizeFieldKey(key));
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
+  };
+  const known = firstPositive(CONSUMPTION_KEYS);
+  if (known > 0) return Math.round(known);
+  /* جست‌وجوی آزاد — فیلدهایی که نامشان با مصرف مرتبط است؛ «total» اولویت دارد */
+  let fallback = 0;
+  let fallbackTotal = 0;
+  for (const [key, value] of fields) {
+    if (value <= 0 || value > 5_000_000) continue;
+    if (DEBT_FIELD_KEYS.includes(key) || GROSS_FIELD_KEYS.includes(key) || PREVIOUS_DEBIT_KEYS.includes(key)) continue;
+    if (!CONSUMPTION_SCAN_PATTERN.test(key)) continue;
+    if (/(total|sum|kol)/.test(key) && !fallbackTotal) fallbackTotal = value;
+    else if (!fallback) fallback = value;
+  }
+  return Math.round(fallbackTotal || fallback);
 }
 
 /** کلیدهای احتمالی دیماند در پاسخ سرویس — هر کدام که موجود باشد استفاده می‌شود */
@@ -423,7 +519,7 @@ export function mapSaapaBillToSnapshot(input: {
   /* مبلغ بدهی — استخراج مقاوم از همهٔ فیلدهای شناخته‌شدهٔ پاسخ جزئیات قبض؛
      اگر پاسخ جزئیات مبلغ نداد، مبلغ ثبت‌شدهٔ فهرست قبوض حساب برق من مبناست
      (مبلغ باید دقیق نمایش داده شود — صفرِ پاسخ نباید بدهی واقعی را پاک کند) */
-  const { debtRial, grossRial: extractedGrossRial, amountScan } = extractBillAmounts(
+  const { debtRial: extractedDebtRial, grossRial: extractedGrossRial, amountScan } = extractBillAmounts(
     powerBill as unknown as Record<string, unknown>,
     billListItem?.debt,
   );
@@ -439,6 +535,16 @@ export function mapSaapaBillToSnapshot(input: {
   const isPaid = explicitPaid !== null ? explicitPaid : false;
   const dueDate = parseJalali(powerBill.payment_dead_line);
   const lastReadDate = parseJalali(powerBill.last_read_date);
+
+  let debtRial = extractedDebtRial;
+  /* آخرین راه «قیمت دقیق»: رمزگشایی مبلغ از شناسه پرداخت (استاندارد ملی قبوض) —
+     حتی اگر هیچ فیلد مبلغی در پاسخ نباشد، مبلغ واقعی از شناسه پرداخت خوانده می‌شود */
+  const paymentIdText = powerBill.payment_identifier ? String(powerBill.payment_identifier) : "";
+  const decodedRial = paymentIdText
+    ? decodeAmountRialFromPaymentId(paymentIdText, (powerBill.bill_identifier ?? input.billIdentifier).trim())
+    : 0;
+  if (debtRial <= 0 && !isPaid && decodedRial > 0) debtRial = decodedRial;
+  const grossRialFinal = isPaid && grossRial <= 0 && decodedRial > 0 ? decodedRial : grossRial;
 
   let billStatus: BillStatus;
   if (isPaid) billStatus = "paid";
@@ -466,6 +572,9 @@ export function mapSaapaBillToSnapshot(input: {
     (powerBill.active_low_time_reading ?? 0) +
     (powerBill.active_weekendtime_reading ?? 0);
 
+  /* مصرف دوره — استخراج مقاوم از همهٔ فیلدهای مرتبط، نه فقط total_use */
+  const consumptionKwh = extractConsumptionKwh(powerBill as unknown as Record<string, unknown>);
+
   const dueIso = dueDate ? dueDate.toISOString() : null;
   const lastReadIso = lastReadDate ? lastReadDate.toISOString() : null;
   const demandKw = extractDemandKw(powerBill as unknown as Record<string, unknown>);
@@ -483,8 +592,8 @@ export function mapSaapaBillToSnapshot(input: {
     tariffType: (powerBill.tariff_type_name ?? billListItem?.bill_type_decode ?? "").trim() || "—",
     phase,
     debtAmount: Math.max(0, rialToToman(debtRial)),
-    paidAmount: isPaid ? rialToToman(grossRial) : 0,
-    consumptionKwh: Math.round(powerBill.total_use ?? 0),
+    paidAmount: isPaid ? rialToToman(grossRialFinal) : 0,
+    consumptionKwh,
     previousConsumptionKwh: 0,
     readingCurrent,
     readingPrevious: 0,
@@ -504,13 +613,15 @@ export function mapSaapaBillToSnapshot(input: {
       fetchedAt: new Date().toISOString(),
       bill_identifier: powerBill.bill_identifier ?? input.billIdentifier,
       debt_rial: debtRial,
-      gross_amount_rial: grossRial,
+      gross_amount_rial: grossRialFinal,
+      payment_identifier: paymentIdText || null,
+      payment_amount_decoded_rial: decodedRial || null,
       payment_dead_line: powerBill.payment_dead_line ?? null,
       last_read_date: powerBill.last_read_date ?? null,
       ispaid: isPaid,
       company_name: companyName,
       tariff_type_name: powerBill.tariff_type_name ?? null,
-      total_use: powerBill.total_use ?? 0,
+      total_use: powerBill.total_use ?? null,
       avg_usage_step: powerBill.avg_usage_step ?? null,
       previous_energy_debit: powerBill.previous_energy_debit ?? null,
       amount_fields: Object.keys(amountScan).length ? amountScan : null,

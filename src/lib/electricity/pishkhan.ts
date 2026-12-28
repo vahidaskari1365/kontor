@@ -1,7 +1,7 @@
 import "server-only";
 import { jalaliToDate, toEnglishDigits } from "@/lib/format";
 import type { MeterSnapshot } from "@/lib/types";
-import { mapLastReadToLiveReading } from "@/lib/electricity/saapa-shared";
+import { mapLastReadToLiveReading, periodLabelFromJalali } from "@/lib/electricity/saapa-shared";
 import { outboundFetch } from "@/lib/outbound";
 
 export { mapLastReadToLiveReading };
@@ -230,9 +230,7 @@ export function mapLastReadToSnapshot(input: {
     previousConsumptionKwh: 0,
     readingCurrent: registerSum,
     readingPrevious: 0,
-    periodLabel: lastRead.last_read_date
-      ? `قرائت ${toEnglishDigits(lastRead.last_read_date)}`
-      : "دوره جاری",
+    periodLabel: periodLabelFromJalali(lastRead.last_read_date),
     billStatus: "unpaid",
     issueDate: iso(lastReadDate),
     dueDate: iso(lastReadDate),

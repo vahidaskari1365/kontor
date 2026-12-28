@@ -34,6 +34,10 @@ export type RemoteLookupResult = {
   notice?: string;
 };
 
+/** پیام اتصال دوبارهٔ حساب برق من — وقتی پیشخوان با ۵۶۱ (توکن نامعتبر) پاسخ داد */
+const TOKEN_EXPIRED_NOTICE =
+  "توکن حساب برق من منقضی یا نامعتبر شده است؛ برای دیدن «مبلغ دقیق» و «مصرف هر دوره» وارد تنظیمات شوید و حساب را دوباره متصل کنید. اتصال فقط چند ثانیه است (شماره موبایل + کد پیامک).";
+
 function findBySerial(cache: CachedBill[], serial: string): CachedBill | undefined {
   return cache.find((bill) => bill.serialNumber && bill.serialNumber === serial);
 }
@@ -76,6 +80,7 @@ async function pishkhanFallback(
   identifierType: IdentifierType,
   config: ProviderConfig,
   token?: string | null,
+  cachedListItem?: { bill_identifier?: string; bill_title?: string; debt?: number; is_paid?: boolean; co_code_title?: string },
 ): Promise<RemoteLookupResult> {
   if (token) {
     try {
@@ -84,19 +89,40 @@ async function pishkhanFallback(
         snapshot: mapSaapaBillToSnapshot({
           billIdentifier,
           powerBill: powerBill as never,
+          billListItem: cachedListItem,
           identifierType,
           identifier: billIdentifier,
         }),
       };
-    } catch {
-      /* توکن در پیشخوان پذیرفته نشد — به قرائت بدون مبلغ برمی‌گردیم */
+    } catch (error) {
+      /* توکن در پیشخوان پذیرفته نشد — به قرائت بدون مبلغ برمی‌گردیم؛
+         اگر علت «توکن نامعتبر» است باید کاربر بفهمد تا دوباره وارد شود */
+      const message = error instanceof Error ? error.message : "";
+      if (/توکن نامعتبر|منقضی/.test(message)) {
+        const lastRead = await fetchLastReadData(billIdentifier, undefined, config.proxyUrl).catch(() => null);
+        if (lastRead) {
+          return {
+            snapshot: mapLastReadToSnapshot({ billIdentifier, lastRead, identifierType, identifier: billIdentifier }),
+            degraded: true,
+            notice: TOKEN_EXPIRED_NOTICE,
+          };
+        }
+        throw error;
+      }
     }
   }
   const lastRead = await fetchLastReadData(billIdentifier, undefined, config.proxyUrl);
-  return {
-    snapshot: mapLastReadToSnapshot({ billIdentifier, lastRead, identifierType, identifier: billIdentifier }),
-    degraded: true,
-  };
+  const snapshot = mapLastReadToSnapshot({ billIdentifier, lastRead, identifierType, identifier: billIdentifier });
+  /* حتی در دادهٔ جزئی، اگر قبض در کش حساب باشد، مبلغ ثبت‌شدهٔ همان قبض نمایش داده می‌شود */
+  const cachedDebt = Math.round(Number(cachedListItem?.debt ?? 0));
+  const cachedIsPaid = Boolean(cachedListItem?.is_paid);
+  if (cachedDebt > 0 && !cachedIsPaid) {
+    snapshot.debtAmount = Math.max(0, Math.round(cachedDebt / 10));
+    snapshot.degraded = false;
+  } else if (cachedIsPaid && cachedDebt > 0) {
+    snapshot.paidAmount = Math.max(0, Math.round(cachedDebt / 10));
+  }
+  return { snapshot, degraded: true };
 }
 
 /** قرائت خام پیشخوان — برای مسیر قرائت زنده و مسیر جزئی */
@@ -176,7 +202,7 @@ async function lookupGuestByBill(
   } catch (error) {
     try {
       /* حتی در حالت مهمان، اگر توکن در کانتکست باشد مسیر کامل پیشخوان امتحان می‌شود */
-      return await pishkhanFallback(billIdentifier, identifierType, config, context?.token ?? null);
+      return await pishkhanFallback(billIdentifier, identifierType, config, context?.token ?? null, cachedListItem);
     } catch {
       throw error;
     }
@@ -249,7 +275,18 @@ async function lookupWithAccount(
   } catch (error) {
     if (identifierType === "bill" || cachedBill) {
       try {
-        const fallback = await pishkhanFallback(billIdentifier, identifierType, config);
+        /* ⚠️ توکن حتماً باید به مسیر پیشخوان برسد — بدون آن فقط قرائت بدون مبلغ
+           برمی‌گردد و «قیمت» و «مصرف دوره» نمایش داده نمی‌شود */
+        const cachedListItem = cachedBill
+          ? {
+              bill_identifier: cachedBill.billIdentifier,
+              bill_title: cachedBill.title ?? undefined,
+              debt: cachedBill.debtRial,
+              is_paid: cachedBill.isPaid,
+              co_code_title: cachedBill.companyTitle ?? undefined,
+            }
+          : undefined;
+        const fallback = await pishkhanFallback(billIdentifier, identifierType, config, token, cachedListItem);
         return { ...fallback, refreshedBills, user };
       } catch {
         /* پیشخوان هم پاسخ نداد — خطای اصلی برق من برگردانده می‌شود */

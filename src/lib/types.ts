@@ -10,6 +10,8 @@ export type ConsumptionPoint = {
   consumptionKwh: number;
   /** مبلغ قابل پرداخت همان دوره (تومان) — قبض پرداخت‌شده: مبلغ قبض، قبض بدهکار: بدهی */
   amount: number;
+  /** وضعیت پرداخت آن دوره — بدهکار یا پرداخت‌شده */
+  paid?: boolean;
   /** شناسه قبض همان دوره (۱۳ رقم) */
   billId?: string;
   /** تعداد روز دوره */
