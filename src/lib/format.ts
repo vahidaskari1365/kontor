@@ -78,6 +78,25 @@ export function formatToman(value: number | null | undefined): string {
   return `${formatNumber(value)} تومان`;
 }
 
+/** مبلغ به‌صورت فشرده برای برچسب نمودار — «۲٫۴ میلیارد»، «۳۵۰ میلیون»، «۲۵ هزار» */
+export function formatTomanShort(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const safe = Math.round(value);
+  if (Math.abs(safe) >= 1_000_000_000) {
+    const valueInBillion = Math.round((safe / 1_000_000_000) * 10) / 10;
+    return `${toPersianDigits(String(valueInBillion))} میلیارد`;
+  }
+  if (Math.abs(safe) >= 1_000_000) {
+    const valueInMillion = Math.round((safe / 1_000_000) * 10) / 10;
+    return `${toPersianDigits(String(valueInMillion))} میلیون`;
+  }
+  if (Math.abs(safe) >= 10_000) {
+    const valueInThousand = Math.round(safe / 1_000);
+    return `${toPersianDigits(String(valueInThousand))} هزار`;
+  }
+  return formatNumber(safe);
+}
+
 export function formatKwh(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
   return `${formatNumber(value)} kWh`;

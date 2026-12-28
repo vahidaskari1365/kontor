@@ -90,14 +90,15 @@ export default function MeterDetailPage() {
 
   const reading = meter.reading;
   const title = meter.label || reading?.customerName || `کنتور ${toPersianDigits(meter.identifier)}`;
-  /* حالت نمایش مبلغ: بدهکار / بدون بدهی / نامشخص (دادهٔ جزئی پیشخوان بدون مبلغ) */
+  /* حالت نمایش مبلغ: بدهکار / پرداخت‌شده / نامشخص (سرویس مبلغ نداده — استعلام مجدد لازم است) */
   const debtState = !reading
     ? "unknown"
     : reading.debtAmount > 0
       ? "debtor"
-      : reading.source === "pishkhan"
-        ? "unknown"
-        : "clear";
+      : reading.billStatus === "paid" || reading.paidAmount > 0
+        ? "clear"
+        : "unknown";
+  const priceTitle = debtState === "debtor" ? "مبلغ قابل پرداخت (بدهی فعلی)" : debtState === "clear" ? "مبلغ قبض" : "مبلغ بدهی";
 
   return (
     <div className="space-y-5">
@@ -140,21 +141,21 @@ export default function MeterDetailPage() {
               </p>
             </div>
             <div className="rounded-2xl border border-white/15 bg-white/95 p-3 text-ink-900 shadow-lg">
-              <p className="m-0 text-[0.7rem] font-semibold text-slate-500">
-                {debtState === "debtor" ? "مبلغ قابل پرداخت (بدهی فعلی)" : "مبلغ بدهی"}
-              </p>
+              <p className="m-0 text-[0.7rem] font-semibold text-slate-500">{priceTitle}</p>
               {debtState === "debtor" && reading ? (
                 <p className="num m-0 mt-0.5 text-[1.45rem] font-extrabold text-rose-600">
                   {formatToman(reading.debtAmount)}
                 </p>
-              ) : debtState === "clear" ? (
-                <p className="num m-0 mt-0.5 text-[1.45rem] font-extrabold text-emerald-600">بدون بدهی</p>
+              ) : debtState === "clear" && reading ? (
+                <p className="num m-0 mt-0.5 text-[1.45rem] font-extrabold text-emerald-600">
+                  {reading.paidAmount > 0 ? `پرداخت‌شده — ${formatToman(reading.paidAmount)}` : "بدون بدهی"}
+                </p>
               ) : (
-                <p className="m-0 mt-0.5 text-[1.05rem] font-extrabold text-slate-400">مبلغ نامشخص</p>
+                <p className="m-0 mt-0.5 text-[1.05rem] font-extrabold text-amber-600">مبلغ نامشخص</p>
               )}
               {debtState === "unknown" ? (
                 <p className="m-0 mt-0.5 text-[0.62rem] leading-4 text-slate-400">
-                  استعلام دقیق برای نمایش مبلغ لازم است
+                  دکمهٔ «استعلام مجدد» مبلغ دقیق را می‌آورد
                 </p>
               ) : null}
               <div className="mt-1.5">

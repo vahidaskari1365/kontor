@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  Activity,
   ArrowLeft,
   BadgeCheck,
   CircleDollarSign,
@@ -21,11 +22,12 @@ import type { ToastKind } from "@/components/Toast";
 import {
   formatJalaliDate,
   formatKwh,
+  formatNumber,
   formatToman,
   toPersianDigits,
   validateIdentifier,
 } from "@/lib/format";
-import type { IdentifierType, MeterDTO, MeterSnapshot } from "@/lib/types";
+import type { ConsumptionPoint, IdentifierType, LiveReadingDTO, MeterDTO, MeterSnapshot } from "@/lib/types";
 import * as store from "@/lib/store";
 
 type LookupResult = {
@@ -34,6 +36,37 @@ type LookupResult = {
   identifier: string;
   identifierType: IdentifierType;
 };
+
+type HistoryState = {
+  loading: boolean;
+  loadedOnce: boolean;
+  points: ConsumptionPoint[];
+  fetchedBills: number;
+  acceptedBills: number;
+  error: string | null;
+};
+
+const IDLE_HISTORY: HistoryState = {
+  loading: false,
+  loadedOnce: false,
+  points: [],
+  fetchedBills: 0,
+  acceptedBills: 0,
+  error: null,
+};
+
+type LiveState = {
+  loading: boolean;
+  data: LiveReadingDTO | null;
+  error: string | null;
+};
+
+/** وضعیت نمایش مبلغ: بدهکار / پرداخت‌شده / نامشخص (سرویس مبلغ نداده) */
+function priceStateOf(snapshot: MeterSnapshot): "debtor" | "paid" | "unknown" {
+  if (snapshot.debtAmount > 0) return "debtor";
+  if (snapshot.billStatus === "paid" || snapshot.paidAmount > 0) return "paid";
+  return "unknown";
+}
 
 export function QuickLookup({
   onAdded,
@@ -50,6 +83,8 @@ export function QuickLookup({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<LookupResult | null>(null);
+  const [history, setHistory] = useState<HistoryState>(IDLE_HISTORY);
+  const [live, setLive] = useState<LiveState>({ loading: false, data: null, error: null });
 
   async function lookup() {
     const validation = validateIdentifier(value);
@@ -60,6 +95,8 @@ export function QuickLookup({
     setLoading(true);
     setError(null);
     setResult(null);
+    setHistory(IDLE_HISTORY);
+    setLive({ loading: false, data: null, error: null });
     try {
       const data = await store.quickLookup(validation.value, type);
       setResult({
@@ -72,6 +109,103 @@ export function QuickLookup({
       setError(lookupError instanceof Error ? lookupError.message : "استعلام ناموفق بود.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  /* با هر استعلام موفق، ریز مصرف همان شناسه (همهٔ دوره‌های موجود در قبوض حساب)
+     خودکار خوانده می‌شود — «وارد هر شناسه شدم، دوره‌های قبل را ببینم» */
+  useEffect(() => {
+    if (!result) return;
+    let cancelled = false;
+    const billId = (result.snapshot.billId ?? "").trim();
+    const snapshot = result.snapshot;
+    const currentPoint: ConsumptionPoint = {
+      period: snapshot.periodLabel || "دوره جاری",
+      consumptionKwh: Math.max(0, Math.round(snapshot.consumptionKwh ?? 0)),
+      amount: snapshot.debtAmount > 0 ? snapshot.debtAmount : snapshot.paidAmount,
+      ...(billId ? { billId } : {}),
+    };
+    const run = async () => {
+      /* خارج از موج رندر همگام افکت — جلوگیری از رندر آبشاری */
+      await Promise.resolve();
+      if (cancelled) return;
+      setHistory({ ...IDLE_HISTORY, loading: true, loadedOnce: true });
+      try {
+        const meterDto = await store.findMeterDTOByIdentifier(result.identifier);
+        const meterBillId = (meterDto?.reading?.billId ?? "").trim();
+        const res =
+          meterDto?.id && /^\d{8,}$/.test(meterBillId)
+            ? await store.fetchConsumptionHistory(meterDto.id)
+            : /^\d{8,}$/.test(billId)
+              ? await store.fetchConsumptionHistoryByBill(billId, { currentPoint })
+              : { points: [] as ConsumptionPoint[], fetchedBills: 0, acceptedBills: 0 };
+        if (cancelled) return;
+        setHistory({
+          loading: false,
+          loadedOnce: true,
+          points: res.points,
+          fetchedBills: res.fetchedBills,
+          acceptedBills: res.acceptedBills,
+          error: null,
+        });
+      } catch (historyError) {
+        if (cancelled) return;
+        setHistory({
+          ...IDLE_HISTORY,
+          loadedOnce: true,
+          error: historyError instanceof Error ? historyError.message : "دریافت ریز مصرف ناموفق بود.",
+        });
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [result]);
+
+  async function loadHistoryManually() {
+    if (!result || history.loading) return;
+    const billId = (result.snapshot.billId ?? "").trim();
+    setHistory({ ...IDLE_HISTORY, loading: true, loadedOnce: true });
+    try {
+      const meterDto = await store.findMeterDTOByIdentifier(result.identifier);
+      const meterBillId = (meterDto?.reading?.billId ?? "").trim();
+      const res =
+        meterDto?.id && /^\d{8,}$/.test(meterBillId)
+          ? await store.fetchConsumptionHistory(meterDto.id)
+          : /^\d{8,}$/.test(billId)
+            ? await store.fetchConsumptionHistoryByBill(billId)
+            : { points: [] as ConsumptionPoint[], fetchedBills: 0, acceptedBills: 0 };
+      setHistory({
+        loading: false,
+        loadedOnce: true,
+        points: res.points,
+        fetchedBills: res.fetchedBills,
+        acceptedBills: res.acceptedBills,
+        error: null,
+      });
+    } catch (historyError) {
+      setHistory({
+        ...IDLE_HISTORY,
+        loadedOnce: true,
+        error: historyError instanceof Error ? historyError.message : "دریافت ریز مصرف ناموفق بود.",
+      });
+    }
+  }
+
+  async function loadLive() {
+    if (!result || live.loading) return;
+    const billId = (result.snapshot.billId ?? "").trim();
+    setLive({ loading: true, data: null, error: null });
+    try {
+      const data = await store.fetchLiveReadingForIdentifier(billId);
+      setLive({ loading: false, data, error: null });
+    } catch (liveError) {
+      setLive({
+        loading: false,
+        data: null,
+        error: liveError instanceof Error ? liveError.message : "قرائت زنده در دسترس نیست.",
+      });
     }
   }
 
@@ -101,7 +235,20 @@ export function QuickLookup({
     setValue("");
     setResult(null);
     setError(null);
+    setHistory(IDLE_HISTORY);
+    setLive({ loading: false, data: null, error: null });
   }
+
+  const snapshot = result?.snapshot;
+  const priceState = snapshot ? priceStateOf(snapshot) : "unknown";
+  /* مصرف زندهٔ تخمینی = (شمارندهٔ زنده − شمارندهٔ قبض) × ضریب کنتور */
+  const liveConsumption =
+    live.data && snapshot && snapshot.readingCurrent > 0
+      ? (() => {
+          const diff = Math.round((live.data.registerTotal - snapshot.readingCurrent) * 100) / 100;
+          return diff > 0 ? Math.round(diff * (live.data.adjustmentFactor ?? 1) * 10) / 10 : null;
+        })()
+      : null;
 
   return (
     <div className="rounded-3xl border border-white/25 bg-white/95 p-4 shadow-[0_30px_60px_-30px_rgba(2,18,32,0.8)] backdrop-blur sm:p-5">
@@ -215,7 +362,7 @@ export function QuickLookup({
         </div>
       ) : null}
 
-      {result ? (
+      {result && snapshot ? (
         <div className="animate-fade-up mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -223,63 +370,206 @@ export function QuickLookup({
                 <UserRound className="size-4" />
               </span>
               <div>
-                <p className="m-0 text-[0.8rem] font-bold text-ink-900">{result.snapshot.customerName}</p>
+                <p className="m-0 text-[0.8rem] font-bold text-ink-900">{snapshot.customerName}</p>
                 <p className="num m-0 text-[0.68rem] text-slate-500">
-                  {result.snapshot.province} · {result.snapshot.city} · {result.snapshot.tariffType} ·{" "}
-                  {result.snapshot.phase}
+                  {snapshot.province} · {snapshot.city} · {snapshot.tariffType} ·{" "}
+                  {snapshot.phase}
                 </p>
               </div>
             </div>
             <div className="flex flex-col items-end gap-1">
-              <BillStatusChip status={result.snapshot.billStatus} />
+              <BillStatusChip status={snapshot.billStatus} />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-xl border border-rose-100 bg-white p-2.5">
+            <div className="rounded-xl border border-slate-100 bg-white p-2.5">
               <p className="m-0 flex items-center gap-1 text-[0.66rem] text-slate-500">
                 <CircleDollarSign className="size-3.5 text-rose-500" />
-                میزان بدهی
+                {priceState === "debtor" ? "مبلغ قابل پرداخت (بدهی)" : "مبلغ قبض"}
               </p>
               <p
                 className={`num m-0 mt-1 text-[1.02rem] font-extrabold ${
-                  result.snapshot.debtAmount > 0 ? "text-rose-600" : "text-emerald-600"
+                  priceState === "debtor" ? "text-rose-600" : priceState === "paid" ? "text-emerald-600" : "text-amber-600"
                 }`}
               >
-                {result.snapshot.debtAmount > 0 ? formatToman(result.snapshot.debtAmount) : "بدون بدهی"}
+                {priceState === "debtor"
+                  ? formatToman(snapshot.debtAmount)
+                  : priceState === "paid"
+                    ? snapshot.paidAmount > 0
+                      ? `پرداخت‌شده — ${formatToman(snapshot.paidAmount)}`
+                      : "پرداخت‌شده"
+                    : "مبلغ از سرویس دریافت نشد"}
               </p>
+              {priceState === "unknown" ? (
+                <p className="m-0 mt-0.5 text-[0.62rem] leading-4 text-amber-700">
+                  دوباره استعلام بگیرید یا حساب برق من را متصل کنید
+                </p>
+              ) : null}
             </div>
             <div className="rounded-xl border border-sky-100 bg-white p-2.5">
               <p className="m-0 flex items-center gap-1 text-[0.66rem] text-slate-500">
                 <Gauge className="size-3.5 text-sky-500" />
-                مصرف {result.snapshot.periodLabel}
+                مصرف {snapshot.periodLabel}
               </p>
               <p className="num m-0 mt-1 text-[1.02rem] font-extrabold text-ink-900">
-                {formatKwh(result.snapshot.consumptionKwh)}
+                {formatKwh(snapshot.consumptionKwh)}
               </p>
+              <p className="m-0 mt-0.5 text-[0.62rem] text-slate-400">مصرف همین دوره بر اساس کیلووات‌ساعت</p>
             </div>
           </div>
 
+          {/* ریز مصرف شناسه — همهٔ دوره‌های موجود در قبوض حساب برق من */}
           <div className="mt-2 rounded-xl border border-slate-200 bg-white p-2.5">
-            <ConsumptionChart points={result.snapshot.history} compact />
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+              <p className="m-0 text-[0.72rem] font-bold text-ink-800">ریز مصرف دوره‌های قبلی همین شناسه</p>
+              <button
+                type="button"
+                onClick={() => void loadHistoryManually()}
+                disabled={history.loading}
+                className="text-[0.66rem] font-semibold text-brand-700 hover:underline disabled:opacity-50"
+              >
+                {history.loading ? "در حال خواندن…" : "دریافت مجدد"}
+              </button>
+            </div>
+
+            {history.loading ? (
+              <div className="flex items-center gap-2 px-1 py-3 text-[0.72rem] text-slate-500">
+                <Loader2 className="size-4 animate-spin text-brand-600" />
+                در حال خواندن قبض‌های دوره‌های قبل از برق من…
+              </div>
+            ) : null}
+
+            {!history.loading && history.error ? (
+              <div className="flex items-start gap-1.5 px-1 py-2 text-[0.7rem] leading-5 text-amber-800">
+                <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                <span>
+                  {history.error} — با «دریافت مجدد» دوباره تلاش کنید.
+                </span>
+              </div>
+            ) : null}
+
+            {!history.loading && !history.error && history.points.length ? (
+              <>
+                <ConsumptionChart points={history.points} compact />
+                <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border border-slate-100">
+                  <table className="w-full min-w-[520px] border-collapse text-[0.72rem]">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="bg-slate-50 text-slate-500">
+                        <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
+                        <th className="px-2 py-1.5 text-right font-semibold">شناسه قبض</th>
+                        <th className="px-2 py-1.5 text-right font-semibold">مصرف (kWh)</th>
+                        <th className="px-2 py-1.5 text-right font-semibold">روز</th>
+                        <th className="rounded-l-lg px-2 py-1.5 text-right font-semibold">مبلغ قابل پرداخت (تومان)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...history.points].reverse().map((point, index) => (
+                        <tr
+                          key={`${point.period}-${index}`}
+                          className={index === 0 ? "border-t border-slate-100 bg-brand-50/30" : "border-t border-slate-100"}
+                        >
+                          <td className="px-2 py-1.5 text-slate-600">{point.period}</td>
+                          <td className="num ltr px-2 py-1.5 text-slate-500">
+                            {point.billId ? toPersianDigits(point.billId) : "—"}
+                          </td>
+                          <td className="num px-2 py-1.5 font-semibold text-ink-900">
+                            {point.consumptionKwh > 0 ? formatNumber(point.consumptionKwh) : "—"}
+                          </td>
+                          <td className="num px-2 py-1.5 text-slate-600">
+                            {point.days ? formatNumber(point.days) : "—"}
+                          </td>
+                          <td className="num px-2 py-1.5 text-slate-600">
+                            {point.amount > 0 ? formatNumber(point.amount) : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="num m-0 mt-1.5 text-[0.64rem] text-slate-400">
+                  {formatNumber(history.points.length)} دوره · {formatNumber(history.fetchedBills)} قبض از برق من خوانده شد
+                  {history.acceptedBills ? ` · ${formatNumber(history.acceptedBills)} قبض معتبر` : ""}
+                </p>
+              </>
+            ) : null}
+
+            {!history.loading && !history.error && !history.points.length && history.loadedOnce ? (
+              <p className="m-0 px-1 py-2 text-[0.7rem] leading-5 text-slate-400">
+                قبض دورهٔ قبلیِ همین اشتراک در فهرست قبوض حساب برق من پیدا نشد. حساب برق من را متصل و قبوض را
+                همگام‌سازی کنید تا همهٔ دوره‌های قبل این شناسه اینجا نمایش داده شود.
+              </p>
+            ) : null}
+          </div>
+
+          {/* مصرف زنده — شمارندهٔ لحظه‌ای کنتور از پیشخوان */}
+          <div className="mt-2 rounded-xl border border-emerald-100 bg-emerald-50/40 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <p className="m-0 flex items-center gap-1 text-[0.72rem] font-bold text-ink-800">
+                <Activity className="size-3.5 text-emerald-600" />
+                مصرف زندهٔ کنتور
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadLive()}
+                disabled={live.loading}
+                className="text-[0.66rem] font-semibold text-emerald-700 hover:underline disabled:opacity-50"
+              >
+                {live.loading ? "در حال دریافت…" : live.data ? "به‌روزرسانی" : "نمایش شمارندهٔ زنده"}
+              </button>
+            </div>
+            {live.error ? (
+              <p className="m-0 mt-1 text-[0.68rem] leading-5 text-amber-800">قرائت زنده در دسترس نیست: {live.error}</p>
+            ) : null}
+            {live.data ? (
+              <div className="mt-1.5 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                <div className="rounded-lg border border-emerald-100 bg-white px-2 py-1.5">
+                  <p className="m-0 text-[0.62rem] text-slate-500">شمارندهٔ کنتور (مجموع)</p>
+                  <p className="num m-0 text-[0.86rem] font-extrabold text-ink-900">
+                    {formatNumber(live.data.registerTotal)}
+                    {live.data.adjustmentFactor
+                      ? ` × ضریب ${toPersianDigits(String(live.data.adjustmentFactor))}`
+                      : ""}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-emerald-100 bg-white px-2 py-1.5">
+                  <p className="m-0 text-[0.62rem] text-slate-500">مصرف پس از قرائت قبض</p>
+                  <p className="num m-0 text-[0.86rem] font-extrabold text-ink-900">
+                    {liveConsumption !== null ? `${formatNumber(liveConsumption)} kWh` : "—"}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-emerald-100 bg-white px-2 py-1.5">
+                  <p className="m-0 text-[0.62rem] text-slate-500">آخرین قرائت</p>
+                  <p className="num m-0 text-[0.86rem] font-extrabold text-ink-900">
+                    {live.data.lastReadDate ? toPersianDigits(live.data.lastReadDate) : "—"}
+                    {live.data.days ? ` • ${formatNumber(live.data.days)} روز` : ""}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+            {!live.data && !live.error && !live.loading ? (
+              <p className="m-0 mt-1 text-[0.68rem] leading-5 text-slate-400">
+                شمارندهٔ واقعی کنتور لحظه‌ای از پیشخوان برق خوانده می‌شود (بدون نیاز به اتصال حساب).
+              </p>
+            ) : null}
           </div>
 
           <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[0.7rem]">
             <p className="m-0 flex justify-between gap-2 text-slate-500">
               <span>شماره کنتور</span>
-              <span className="num ltr font-semibold text-ink-800">{toPersianDigits(result.snapshot.meterNumber)}</span>
+              <span className="num ltr font-semibold text-ink-800">{toPersianDigits(snapshot.meterNumber)}</span>
             </p>
             <p className="m-0 flex justify-between gap-2 text-slate-500">
               <span>شناسه قبض</span>
-              <span className="num ltr font-semibold text-ink-800">{toPersianDigits(result.snapshot.billId)}</span>
+              <span className="num ltr font-semibold text-ink-800">{toPersianDigits(snapshot.billId)}</span>
             </p>
             <p className="m-0 flex justify-between gap-2 text-slate-500">
               <span>مهلت پرداخت</span>
-              <span className="font-semibold text-ink-800">{formatJalaliDate(result.snapshot.dueDate)}</span>
+              <span className="font-semibold text-ink-800">{formatJalaliDate(snapshot.dueDate)}</span>
             </p>
             <p className="m-0 flex justify-between gap-2 text-slate-500">
               <span>تاریخ قرائت</span>
-              <span className="font-semibold text-ink-800">{formatJalaliDate(result.snapshot.lastReadingAt)}</span>
+              <span className="font-semibold text-ink-800">{formatJalaliDate(snapshot.lastReadingAt)}</span>
             </p>
           </div>
 

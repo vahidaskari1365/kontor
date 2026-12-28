@@ -8,11 +8,7 @@ import { formatKwh, formatNumber, formatToman, toPersianDigits } from "@/lib/for
 import * as store from "@/lib/store";
 import type { ConsumptionPoint, MeterDTO } from "@/lib/types";
 
-/* نمودار و جدول فقط دوره‌های اخیر را نشان می‌دهند تا خوانا بمانند */
-const CHART_MAX_POINTS = 14;
-const TABLE_MAX_POINTS = 12;
-
-/** خلاصهٔ مصرف کنتور: آمار ماهانه، نمودار روند، جدول دوره‌به‌دوره و دریافت سابقه از برق من */
+/** خلاصهٔ مصرف کنتور: آمار ماهانه، نمودار روند، جدول همهٔ دوره‌ها و دریافت سابقه از برق من */
 export function ConsumptionSummary({
   meter,
   onUpdated,
@@ -46,6 +42,15 @@ export function ConsumptionSummary({
       current?.days && current.days > 0
         ? Math.round((current.consumptionKwh / (current.days * 24)) * 10) / 10
         : null;
+    /* مبلغ دورهٔ جاری — اگر نقطهٔ ریز مصرف مبلغ نداد، مبلغ خود استعلام قبض مبناست */
+    const pointAmount = current?.amount ?? 0;
+    const reading = meter.reading;
+    const readingAmount = reading
+      ? reading.debtAmount > 0
+        ? reading.debtAmount
+        : reading.paidAmount
+      : 0;
+    const isCurrentPaid = reading?.billStatus === "paid";
     return {
       current,
       previous,
@@ -56,11 +61,15 @@ export function ConsumptionSummary({
       realDemand,
       estimatedDemand,
       currentDailyAvg: current?.days && current.days > 0 ? Math.round((current.consumptionKwh / current.days) * 10) / 10 : null,
+      currentAmount: pointAmount > 0 ? pointAmount : readingAmount,
+      amountKnown: pointAmount > 0 || readingAmount > 0,
+      isCurrentPaid,
+      hasAnyAmount: points.some((point) => point.amount > 0),
     };
-  }, [points, meter.reading?.demandKw]);
+  }, [points, meter.reading]);
 
-  const chartPoints = points.slice(-CHART_MAX_POINTS);
-  const tablePoints = points.slice(-TABLE_MAX_POINTS).reverse();
+  const chartPoints = points;
+  const tablePoints = [...points].reverse();
 
   const fetchHistory = async () => {
     if (fetching) return;
@@ -121,7 +130,7 @@ export function ConsumptionSummary({
             مصرف دورهٔ جاری
           </p>
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
-            {stats.current ? formatKwh(stats.current.consumptionKwh) : "—"}
+            {stats.current ? formatKwh(stats.current.consumptionKwh) : meter.reading ? formatKwh(meter.reading.consumptionKwh) : "—"}
           </p>
           <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
             دورهٔ قبل: {stats.previous ? formatNumber(stats.previous.consumptionKwh) : "—"}
@@ -135,13 +144,25 @@ export function ConsumptionSummary({
           </p>
           <p
             className={`num m-0 mt-1 text-[1.05rem] font-extrabold ${
-              (stats.current?.amount ?? 0) > 0 ? "text-rose-600" : "text-ink-900"
+              stats.amountKnown
+                ? stats.isCurrentPaid
+                  ? "text-emerald-600"
+                  : "text-rose-600"
+                : "text-amber-600"
             }`}
           >
-            {stats.current && stats.current.amount > 0 ? formatToman(stats.current.amount) : "—"}
+            {stats.amountKnown
+              ? stats.isCurrentPaid
+                ? `پرداخت‌شده — ${formatToman(stats.currentAmount)}`
+                : formatToman(stats.currentAmount)
+              : "مبلغ نامشخص"}
           </p>
           <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
-            بدهی دورهٔ جاری یا مبلغ قبض پرداخت‌شده
+            {stats.amountKnown
+              ? stats.isCurrentPaid
+                ? "مبلغ قبض پرداخت‌شدهٔ همین دوره"
+                : "بدهی همین دوره — قابل پرداخت"
+              : "استعلام مجدد برای دریافت مبلغ لازم است"}
           </p>
         </div>
         <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3">
@@ -152,7 +173,7 @@ export function ConsumptionSummary({
           <p className="num m-0 mt-1 text-[1.05rem] font-extrabold text-ink-900">
             {stats.count ? formatKwh(stats.average) : "—"}
           </p>
-          <p className="m-0 mt-0.5 text-[0.66rem] text-slate-400">
+          <p className="num m-0 mt-0.5 text-[0.66rem] text-slate-400">
             بر اساس {formatNumber(stats.count)} دوره
             {stats.currentDailyAvg !== null ? ` • روزانه: ${formatNumber(stats.currentDailyAvg)} kWh` : ""}
           </p>
@@ -220,8 +241,22 @@ export function ConsumptionSummary({
       </div>
 
       <div className="mt-4">
+        <p className="m-0 mb-1.5 flex items-center gap-1 text-[0.74rem] font-bold text-slate-600">
+          <Zap className="size-3.5 text-sky-500" />
+          نمودار مصرف دوره‌ها (kWh)
+        </p>
         <ConsumptionChart points={chartPoints} />
       </div>
+
+      {stats.hasAnyAmount ? (
+        <div className="mt-3">
+          <p className="m-0 mb-1.5 flex items-center gap-1 text-[0.74rem] font-bold text-slate-600">
+            <CircleDollarSign className="size-3.5 text-rose-500" />
+            نمودار مبلغ قابل پرداخت هر دوره (تومان)
+          </p>
+          <ConsumptionChart points={chartPoints} variant="amount" />
+        </div>
+      ) : null}
 
       {stats.count <= 1 ? (
         <p className="m-0 mt-3 text-[0.7rem] leading-5 text-slate-400">
@@ -231,9 +266,9 @@ export function ConsumptionSummary({
       ) : null}
 
       {tablePoints.length ? (
-        <div className="mt-4 overflow-x-auto">
+        <div className="mt-4 max-h-[420px] overflow-y-auto rounded-lg border border-slate-100">
           <table className="w-full min-w-[680px] border-collapse text-[0.76rem]">
-            <thead>
+            <thead className="sticky top-0 z-10">
               <tr className="bg-slate-50 text-slate-500">
                 <th className="rounded-r-lg px-2 py-1.5 text-right font-semibold">دوره</th>
                 <th className="px-2 py-1.5 text-right font-semibold">شناسه قبض</th>
@@ -254,7 +289,7 @@ export function ConsumptionSummary({
                     {point.billId ? toPersianDigits(point.billId) : "—"}
                   </td>
                   <td className="num px-2 py-1.5 font-semibold text-ink-900">
-                    {formatNumber(point.consumptionKwh)}
+                    {point.consumptionKwh > 0 ? formatNumber(point.consumptionKwh) : "—"}
                   </td>
                   <td className="num px-2 py-1.5 text-slate-600">{point.days ? formatNumber(point.days) : "—"}</td>
                   <td className="num px-2 py-1.5 text-slate-600">
@@ -275,8 +310,8 @@ export function ConsumptionSummary({
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2.5">
         <p className="m-0 flex items-center gap-1.5 text-[0.72rem] leading-5 text-slate-500">
           <Download className="size-3.5 shrink-0 text-brand-600" />
-          قبض‌های دوره‌های قبلِ همین اشتراک (۷ رقم اول شناسه قبض مشترک است) از برق من خوانده می‌شود؛ حداکثر ۱۶ قبض در
-          هر دریافت. شناسه قبض هر دوره در جدول بالا ثبت می‌شود.
+          قبض‌های دوره‌های قبلِ همین اشتراک (۷ رقم اول شناسه قبض مشترک است) از برق من خوانده می‌شود — تا هر تعداد
+          دوره‌ای که در فهرست قبوض حساب موجود باشد. شناسه قبض و مبلغ هر دوره در جدول بالا ثبت می‌شود.
         </p>
         <button
           type="button"

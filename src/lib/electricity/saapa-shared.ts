@@ -1,4 +1,4 @@
-import { jalaliToDate, normalizeIdentifier, toEnglishDigits } from "@/lib/format";
+import { jalaliToDate, normalizeIdentifier, toEnglishDigits, toPersianDigits } from "@/lib/format";
 import type { BillStatus, ConsumptionPoint, MeterSnapshot } from "@/lib/types";
 
 /* ------------------------------------------------------------------ *
@@ -155,7 +155,7 @@ function periodFromJalali(value: string | undefined): string {
   const year = Number(match[1]);
   const month = Number(match[2]);
   if (month < 1 || month > 12) return "دوره جاری";
-  return `${JALALI_MONTHS[month - 1]} ${year}`;
+  return `${JALALI_MONTHS[month - 1]} ${toPersianDigits(String(year))}`;
 }
 
 /** نخستین مقدار مثبت از بین چند مقدار — صفر و ناموجود نادیده گرفته می‌شود */
@@ -164,6 +164,143 @@ export function pickPositiveNumber(...values: (number | null | undefined)[]): nu
     if (typeof value === "number" && Number.isFinite(value) && value > 0) return Math.round(value);
   }
   return 0;
+}
+
+/** تبدیل مقدار خام سرویس به عدد — ارقام فارسی/عربی، جداکنندهٔ هزارگان و فاصله پذیرفته می‌شود */
+export function numberFrom(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string") {
+    const cleaned = toEnglishDigits(value)
+      .replace(/[,\u066c\u060c\u066b\u200f\u200e\u200c\s]/g, "")
+      .replace(/[^\d.\-]/g, "");
+    if (!cleaned || cleaned === "-" || cleaned === ".") return undefined;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function normalizeFieldKey(key: string): string {
+  return toEnglishDigits(key)
+    .toLowerCase()
+    .replace(/[\s_\-.:]/g, "")
+    .replace(/\u200c/g, "")
+    .trim();
+}
+
+/**
+ * همهٔ فیلدهای عددی پاسخ سرویس — شامل اشیای تو در تو (تا عمق ۳) —
+ * مبنای استخراج مقاوم مبلغ بدهی وقتی نام فیلد بین نسخه‌های سرویس فرق می‌کند.
+ */
+function flattenNumericFields(input: Record<string, unknown>, depth = 0): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const [key, value] of Object.entries(input)) {
+    const normalized = normalizeFieldKey(key);
+    if (!normalized || normalized.startsWith("billidentifier") || normalized === "paymentidentifier") continue;
+    const number = numberFrom(value);
+    if (number !== undefined) {
+      if (!map.has(normalized)) map.set(normalized, number);
+      continue;
+    }
+    if (depth < 3 && typeof value === "object" && value !== null && !Array.isArray(value)) {
+      for (const [innerKey, innerNumber] of flattenNumericFields(value as Record<string, unknown>, depth + 1)) {
+        if (!map.has(innerKey)) map.set(innerKey, innerNumber);
+      }
+    }
+  }
+  return map;
+}
+
+/** کلیدهای شناخته‌شدهٔ مبلغ بدهی به ترتیب اعتبار — نخستین مقدار مثبت مبنای «مبلغ قابل پرداخت» است */
+const DEBT_FIELD_KEYS = [
+  "totalbilldebt",
+  "totaldebt",
+  "debtamount",
+  "billdebt",
+  "totalbilldebtamount",
+  "debt",
+  "amountdue",
+  "dueamount",
+  "payableamount",
+  "amountpayable",
+  "payable",
+  "paymentdue",
+  "bedehkar",
+  "bedehi",
+  "outstanding",
+  "arrears",
+  "remainingdebt",
+  "remainingamount",
+];
+
+/** کلیدهای شناخته‌شدهٔ مبلغ کل قبض (برای قبض‌های پرداخت‌شده) */
+const GROSS_FIELD_KEYS = [
+  "grossamount",
+  "billamount",
+  "totalamount",
+  "invoiceamount",
+  "payablebillamount",
+  "amount",
+  "price",
+  "totalprice",
+];
+
+/** بدهی انرژی دوره‌های قبل — اگر مبلغ کل بدهی نیامده باشد آخرین امید واقعی */
+const PREVIOUS_DEBIT_KEYS = ["previousenergydebit", "previousdebit", "previousdebt", "energydebit"];
+
+const AMOUNT_SCAN_PATTERN = /(bedeh|debt|payable|پرداخت|بدهی|مبلغ)/;
+
+/**
+ * استخراج مقاوم مبلغ بدهی و مبلغ کل قبض از پاسخ GetPowerBillData.
+ * سرویس در نسخه‌های مختلف فیلد مبلغ را با نام‌ها و قالب‌های متفاوت (عدد، رشتهٔ
+ * با جداکنندهٔ هزارگان، ارقام فارسی، شیء تو در تو) می‌فرستد؛ این تابع همهٔ
+ * حالت‌های شناخته‌شده را به‌ترتیب اعتبار امتحان می‌کند تا «مبلغ قابل پرداخت»
+ * هیچ‌وقت خالی نماند.
+ */
+export function extractBillAmounts(
+  powerBill: Record<string, unknown>,
+  billListItemDebt?: unknown,
+): { debtRial: number; grossRial: number; amountScan: Record<string, number> } {
+  const fields = flattenNumericFields(powerBill);
+
+  const firstPositive = (keys: string[]): number => {
+    for (const key of keys) {
+      const value = fields.get(normalizeFieldKey(key));
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
+  };
+
+  /* ۱) کلیدهای شناخته‌شدهٔ بدهی */
+  let debtRial = firstPositive(DEBT_FIELD_KEYS);
+  /* ۲) مبلغ ثبت‌شده در فهرست قبوض حساب برق من */
+  if (debtRial <= 0) debtRial = numberFrom(billListItemDebt) ?? 0;
+  /* ۳) بدهی انرژی دوره‌های قبل */
+  if (debtRial <= 0) debtRial = firstPositive(PREVIOUS_DEBIT_KEYS);
+  /* ۴) جست‌وجوی آزاد میان همهٔ فیلدهای عددی با نام مرتبط با بدهی */
+  if (debtRial <= 0) {
+    for (const [key, value] of fields) {
+      if (AMOUNT_SCAN_PATTERN.test(key) && value > 0) {
+        debtRial = value;
+        break;
+      }
+    }
+  }
+
+  let grossRial = firstPositive(GROSS_FIELD_KEYS);
+  /* مبلغ کل گاهی برابر بدهی ثبت می‌شود — برای قبض پرداخت‌شده همان معیار است */
+  if (grossRial <= 0) grossRial = debtRial;
+
+  /* عیب‌یابی: فیلدهای مرتبط با مبلغ که در پاسخ پیدا شدند (برای تشخیص نام فیلد تازه) */
+  const amountScan: Record<string, number> = {};
+  for (const [key, value] of fields) {
+    if (/(debt|amount|gross|payable|price|cost|bedeh|بدهی|مبلغ)/.test(key) && value > 0) {
+      amountScan[key] = value;
+      if (Object.keys(amountScan).length >= 16) break;
+    }
+  }
+
+  return { debtRial: Math.round(debtRial), grossRial: Math.round(grossRial), amountScan };
 }
 
 /** کلیدهای احتمالی دیماند در پاسخ سرویس — هر کدام که موجود باشد استفاده می‌شود */
@@ -283,11 +420,23 @@ export function mapSaapaBillToSnapshot(input: {
   const { powerBill, billListItem } = input;
   const rialToToman = (value: number | undefined) => Math.round((value ?? 0) / 10);
 
-  /* مبلغ بدهی — نخستین مقدار مثبت بین پاسخ جزئیات قبض و فهرست قبوض حساب؛
-     صفرِ پاسخ جزئیات نباید بدهی واقعی فهرست را پاک کند (مبلغ باید دقیق نمایش داده شود) */
-  const debtRial = pickPositiveNumber(powerBill.total_bill_debt, billListItem?.debt);
-  const grossRial = pickPositiveNumber(powerBill.gross_amount);
-  const isPaid = debtRial > 0 ? false : (powerBill.ispaid ?? billListItem?.is_paid ?? false);
+  /* مبلغ بدهی — استخراج مقاوم از همهٔ فیلدهای شناخته‌شدهٔ پاسخ جزئیات قبض؛
+     اگر پاسخ جزئیات مبلغ نداد، مبلغ ثبت‌شدهٔ فهرست قبوض حساب برق من مبناست
+     (مبلغ باید دقیق نمایش داده شود — صفرِ پاسخ نباید بدهی واقعی را پاک کند) */
+  const { debtRial, grossRial: extractedGrossRial, amountScan } = extractBillAmounts(
+    powerBill as unknown as Record<string, unknown>,
+    billListItem?.debt,
+  );
+  const grossRial = pickPositiveNumber(extractedGrossRial);
+  /* اگر سرویس صراحتاً وضعیت پرداخت را گفته باشد همان ملاک است — حتی وقتی فیلد بدهی
+     قدیمی/متناقض باشد؛ در غیر این صورت بدهی مثبت یعنی بدهکار */
+  const explicitPaid =
+    typeof powerBill.ispaid === "boolean"
+      ? powerBill.ispaid
+      : typeof billListItem?.is_paid === "boolean"
+        ? billListItem.is_paid
+        : null;
+  const isPaid = explicitPaid !== null ? explicitPaid : false;
   const dueDate = parseJalali(powerBill.payment_dead_line);
   const lastReadDate = parseJalali(powerBill.last_read_date);
 
@@ -364,6 +513,7 @@ export function mapSaapaBillToSnapshot(input: {
       total_use: powerBill.total_use ?? 0,
       avg_usage_step: powerBill.avg_usage_step ?? null,
       previous_energy_debit: powerBill.previous_energy_debit ?? null,
+      amount_fields: Object.keys(amountScan).length ? amountScan : null,
       message: powerBill.message ?? null,
     },
   };

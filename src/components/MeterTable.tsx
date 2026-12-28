@@ -126,16 +126,23 @@ export function MeterTable({
                       <span className="num text-[0.86rem] font-extrabold text-rose-600">
                         {formatNumber(reading.debtAmount)}
                       </span>
-                    ) : reading.source === "pishkhan" ? (
+                    ) : reading.billStatus === "paid" || reading.paidAmount > 0 ? (
                       <span
-                        className="chip border border-amber-200 bg-amber-50 text-amber-700"
-                        title="این نتیجه از مسیر جایگزین (پیشخوان) آمده و مبلغ بدهی در آن در دسترس نیست؛ با اتصال حساب برق من و استعلام مجدد، مبلغ دقیق نمایش داده می‌شود"
+                        className="chip border border-emerald-200 bg-emerald-50 text-emerald-700"
+                        title={
+                          reading.paidAmount > 0
+                            ? `مبلغ قبض پرداخت‌شده: ${formatNumber(reading.paidAmount)} تومان`
+                            : "قبض همین دوره پرداخت شده است"
+                        }
                       >
-                        مبلغ نامشخص
+                        پرداخت‌شده
                       </span>
                     ) : (
-                      <span className="chip border border-emerald-200 bg-emerald-50 text-emerald-700">
-                        بدون بدهی
+                      <span
+                        className="chip border border-amber-200 bg-amber-50 text-amber-700"
+                        title="مبلغ بدهی از سرویس دریافت نشده — با استعلام مجدد (یا اتصال حساب برق من) مبلغ دقیق نمایش داده می‌شود"
+                      >
+                        مبلغ نامشخص
                       </span>
                     )
                   ) : (
